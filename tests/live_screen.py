@@ -21,7 +21,7 @@ import time
 import unittest
 from pathlib import Path
 
-from PIL import ImageGrab
+from PIL import ImageGrab, ImageStat
 
 from xmtest import BIN, Screen, Window, wait_for
 
@@ -33,10 +33,17 @@ def near(a, b, tol=12):
     return all(abs(x - y) <= tol for x, y in zip(a, b))
 
 
-def pixels(im):
-    """(r, g, b) of every pixel."""
-    data = im.convert("RGB").tobytes()
-    return [tuple(data[i:i + 3]) for i in range(0, len(data), 3)]
+def colours(im):
+    """[(how many pixels, (r, g, b))]: a window has a million pixels and a few
+    thousand colours; going through the pixels took 1.5 s a picture. Room for
+    as many colours as pixels, no more: PIL sets it all aside at every call,
+    and for 16 million that took 0.1 s, also for a line of the screen."""
+    return im.convert("RGB").getcolors(im.width * im.height)
+
+
+def count(cs, wanted):
+    """How many pixels have a colour that is wanted(it)."""
+    return sum(n for n, c in cs if wanted(c))
 
 
 def xtest(down, *keysyms):
@@ -180,12 +187,12 @@ class FullscreenFlash(Live):
         strip = (0, h // 2, w, h // 2 + 2)
         for n in range(5):
             self.go(self.ws_away)
-            time.sleep(0.3)
-            frames = self.record(strip, lambda: self.go(self.ws_test), after=0.5)
+            time.sleep(0.2)
+            frames = self.record(strip, lambda: self.go(self.ws_test), after=0.35)   # it paints after 0.15
             with self.subTest(round=n):
                 gaps = [b[0] - a[0] for a, b in zip(frames, frames[1:])]
                 self.assertLess(sum(gaps) / len(gaps), 0.03, "screen grabs too slow to see a flash")
-                flashes = [t for t, im in frames if any(near(p, MAGENTA) for p in pixels(im))]
+                flashes = [t for t, im in frames if any(near(c, MAGENTA) for _, c in colours(im))]
                 self.assertFalse(flashes, f"the window behind the fullscreen one showed for "
                                  f"~{(flashes[-1] - flashes[0]) * 1000:.0f} ms" if flashes else "")
                 self.assertTrue(near(frames[-1][1].getpixel((w // 2, 0)), VIDEO), "video never drawn")
@@ -220,7 +227,7 @@ class WallpaperFade(Live):
         w, h = self.size
         box = (w // 2 - 100, h // 2 - 1, w // 2 + 100, h // 2 + 1)
         frames = self.record(box, lambda: subprocess.run(["xm-wallpaper", "next"]), after=0.3)
-        means = [(t, tuple(sum(c) / len(c) for c in zip(*pixels(im)))) for t, im in frames]
+        means = [(t, tuple(ImageStat.Stat(im.convert("RGB")).mean)) for t, im in frames]
         changes = [t for (t, a), (_, b) in zip(means, means[1:]) if max(abs(x - y) for x, y in zip(a, b)) > 0.3]
         if len(changes) < 2:
             self.skipTest("the next wallpaper looks the same in the middle of the screen")
@@ -290,7 +297,9 @@ class ClaudePopups(Live):
         before = self.displayed()
         self.popup("xm-live-other")
         self.popup("Claude")
-        time.sleep(3.5)
+        wait_for(lambda: self.displayed() == before + 2, 2, what="both pop-ups")
+        wait_for(lambda: self.displayed() == before + 1, 4, what="the other one's pop-up to close")
+        time.sleep(0.7)
         self.assertEqual(self.displayed(), before + 1, "expected only Claude's pop-up still showing")
 
 
@@ -393,10 +402,10 @@ class ToggledWindows(Live):
             imgs.append(self.grab(box))
         out = []
         for img in imgs:
-            px = pixels(img)
-            out.append((sum(near(p, (0xc6, 0x78, 0xdd), 30) for p in px),
-                        sum(near(p, (0x8f, 0x4e, 0x8b), 40) or near(p, (0x45, 0x3a, 0x62), 25) for p in px),
-                        sum(sum(p) for p in px) / len(px) / 3))
+            cs = colours(img)
+            out.append((count(cs, lambda c: near(c, (0xc6, 0x78, 0xdd), 30)),
+                        count(cs, lambda c: near(c, (0x8f, 0x4e, 0x8b), 40) or near(c, (0x45, 0x3a, 0x62), 25)),
+                        sum(n * sum(c) for n, c in cs) / (img.width * img.height) / 3))
         return out
 
     @staticmethod
@@ -426,10 +435,10 @@ class ToggledWindows(Live):
                 self.assertTrue(0 <= info["x"] and info["x"] + info["width"] <= w
                                 and 0 <= info["y"] and info["y"] + info["height"] <= h, f"off the screen: {info}")
                 img = self.grab((info["x"], info["y"], info["x"] + info["width"], info["y"] + info["height"]))
-                px = pixels(img)
-                purple = sum(near(p, (0x8f, 0x4e, 0x8b), 40) or near(p, (0x5e, 0x50, 0x86), 30) for p in px)
+                cs = colours(img)
+                purple = count(cs, lambda c: near(c, (0x8f, 0x4e, 0x8b), 40) or near(c, (0x5e, 0x50, 0x86), 30))
                 self.assertGreater(purple, 500, "no purple titles or keycaps drawn")
-                black = sum(p == (0, 0, 0) for p in px) / len(px)
+                black = count(cs, lambda c: c == (0, 0, 0)) / (img.width * img.height)
                 self.assertLess(black, 0.3, f"{black:.0%} pure black: no glass (the wallpaper should show blurred)")
                 xtest(True, *keys)               # the fade starts on the press: watch from there
                 frames = self.watch(corner, 0.5)
@@ -476,13 +485,21 @@ class TerminatorColours(Live):
         self.addCleanup(proc.terminate)
         find = lambda: self.s._run("xdotool", "search", "--onlyvisible", "--name", "xm-live-terminal").stdout.split()
         wait_for(find, 10, what="the test Terminator")
-        time.sleep(1.5)
-        i = self.s.info(int(find()[0]))
-        px = pixels(self.grab((i["x"], i["y"], i["x"] + i["width"], i["y"] + i["height"])))
-        background = sum(near(p, (0xf7, 0xf5, 0xfb), 3) for p in px)
-        self.assertGreater(background, len(px) // 2, "the background is not the light #f7f5fb")
-        for name, colour in (("red", (0xcf, 0x22, 0x2e)), ("green", (0x1a, 0x7f, 0x37))):
-            self.assertTrue(any(near(p, colour, 6) for p in px), f"no {name} from the palette")
+        w = find()[0]
+        wait_for(lambda: self.s.prop(w, "_XM_LOADING") is None, 4, what="its frost to go")
+        i = self.s.info(int(w))
+        red, green, light = (0xcf, 0x22, 0x2e), (0x1a, 0x7f, 0x37), (0xf7, 0xf5, 0xfb)
+        end = time.monotonic() + 2
+        while True:   # till the shell has drawn, 2 s at most
+            cs = colours(self.grab((i["x"], i["y"], i["x"] + i["width"], i["y"] + i["height"])))
+            missing = [name for name, colour in (("red", red), ("green", green))
+                       if not count(cs, lambda c, colour=colour: near(c, colour, 6))]
+            if not missing or time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        self.assertGreater(count(cs, lambda c: near(c, light, 3)), i["width"] * i["height"] // 2,
+                           "the background is not the light #f7f5fb")
+        self.assertEqual(missing, [], "not from the palette")
 
 class Btop(Live):
     """Clicking the bar's CPU: frosted until btop itself has drawn, also when
@@ -501,8 +518,8 @@ class Btop(Live):
                          "not marked: is this session's xmonad the new build? (Alt+Q)")
         wait_for(lambda: self.s.prop(w, "_XM_LOADING") is None, 6, 0.01, what="the frost to go")
         i = self.s.info(int(w))
-        px = pixels(self.grab((i["x"], i["y"] + 40, i["x"] + i["width"], i["y"] + i["height"])))
-        empty = sum(near(p, (0xf7, 0xf5, 0xfb), 3) for p in px) / len(px)
+        img = self.grab((i["x"], i["y"] + 40, i["x"] + i["width"], i["y"] + i["height"]))
+        empty = count(colours(img), lambda c: near(c, (0xf7, 0xf5, 0xfb), 3)) / (img.width * img.height)
         self.assertLess(empty, 0.5, f"{empty:.0%} still the empty terminal as the frost went")
 
 
@@ -520,7 +537,7 @@ class OverFullscreen(Live):
         wait_for(lambda: self.s.prop(video.id, "_XM_LOADING") is None, 4, what="its frost to go")
         video.fullscreen(True)
         wait_for(lambda: (video.info() or {}).get("width") == self.size[0], what="fullscreen")
-        time.sleep(1)
+        time.sleep(0.7)   # picom grows it in 0.55
         w, h = self.size
         centre = (w // 2, h // 2, w // 2 + 1, h // 2 + 1)
         for end, name in ((MAGENTA, "the window over it"), (VIDEO, "the video again")):
@@ -528,10 +545,70 @@ class OverFullscreen(Live):
                 xtest(True, "Alt_L", "Tab")
                 xtest(False, "Alt_L", "Tab")
             self.addCleanup(xtest, False, "Alt_L", "Tab")
-            shades = [im.getpixel((0, 0))[:3] for _, im in self.record(centre, tab, after=0.8)]
+            shades = [im.getpixel((0, 0))[:3] for _, im in self.record(centre, tab, after=0.6)]
             self.assertTrue(near(shades[-1], end), f"not {name}: {shades[-1]}")
             # both colours are low in green; the frost's light tint isn't
             self.assertLess(max(g for _, g, _ in shades), 70, f"a flash of frost before {name}")
+
+
+class SuperWindows(Live):
+    """A tap of Super on your GPU: the windows shrink, slide on to the next
+    workspace's and grow back there in many even steps, without a stall."""
+
+    def motion(self, act, colour, what):
+        """Where the window of this colour starts and ends on a line across
+        the screen, frame by frame, from the first change to the last. (One of
+        them stands still while it slides in from the screen's edge.) Returns
+        its width before and after."""
+        w, h = self.size
+        frames = self.record((0, h // 2, w, h // 2 + 1), act, after=0.8)
+
+        def edges(im):
+            data = im.convert("RGB").tobytes()
+
+            def first(xs):
+                return next((x for x in xs if near(data[3 * x:3 * x + 3], colour, 3)), None)
+            return first(range(w)), first(reversed(range(w)))
+        seen = [(t, edges(im)) for t, im in frames]
+        moved = [t for (_, a), (t, b) in zip(seen, seen[1:]) if a != b]
+        self.assertGreaterEqual(len(moved), 7, f"{what}: only {len(moved)} steps: {[n for _, n in seen]}")
+        stall = max(b - a for a, b in zip(moved, moved[1:]))
+        print(f"\n  {what}: {len(moved)} steps in {(moved[-1] - moved[0]) * 1000:.0f} ms, "
+              f"the longest {stall * 1000:.0f} ms", end="")
+        self.assertLess(stall, 0.07, f"{what}: stood still for {stall * 1000:.0f} ms")
+        return tuple(count(colours(im), lambda c: near(c, colour, 3)) for _, im in (frames[0], frames[-1]))
+
+    def tap(self, *keys):
+        self.addCleanup(xtest, False, *keys)
+        xtest(True, *keys)
+        time.sleep(0.05)
+        xtest(False, *keys)
+
+    def test_smooth_there_along_and_back(self):
+        self.go(self.ws_away)
+        other = Window(self.s, cls="xm-live-other", colour="00a0a0")
+        self.addCleanup(other.close)
+        wait_for(lambda: self.s.prop(other.id, "_XM_LOADING") is None, 4, what="its frost to go")
+        self.go(self.ws_test)
+        one = Window(self.s, cls="xm-live-one", colour="ff00ff")
+        self.addCleanup(one.close)
+        wait_for(lambda: self.s.prop(one.id, "_XM_LOADING") is None, 4, what="its frost to go")
+        time.sleep(0.3)
+        spread = lambda: self.s._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-spread$").stdout.split()
+        self.addCleanup(lambda: spread() and self.tap("Escape"))
+        start, small = self.motion(lambda: self.tap("Super_L"), MAGENTA, "Super")
+        self.assertTrue(spread(), "it didn't open")
+        self.assertLess(small, start * 0.75, "the window didn't shrink")
+        away, there = self.motion(lambda: self.go(self.ws_away), (0, 0xa0, 0xa0), "to the next workspace")
+        self.assertEqual(away, 0, "the next workspace's window was there already")
+        self.assertGreater(there, start * 0.5, "the next workspace's window didn't slide in")
+        self.assertEqual(count(colours(self.grab((0, self.size[1] // 2, self.size[0], self.size[1] // 2 + 1))),
+                               lambda c: near(c, MAGENTA, 3)), 0, "still the other workspace's window")
+        self.assertTrue(spread(), "it closed on the way")
+        small, full = self.motion(lambda: self.tap("Escape"), (0, 0xa0, 0xa0), "back")
+        self.assertGreater(full, small * 1.3, "the window didn't grow back")
+        wait_for(lambda: not spread(), 2, what="it to close")
+        wait_for(lambda: self.s.window_id_prop("_NET_ACTIVE_WINDOW") == other.id, 2, what="the focus there")
 
 
 class FrostedPlaceholder(Live):

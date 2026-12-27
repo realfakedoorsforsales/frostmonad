@@ -6,7 +6,7 @@
 -- Every shortcut: hold Alt+/.
 
 import XMonad
-import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, doTo, ignoringWSs, shiftTo)
+import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, doTo, ignoringWSs)
 import XMonad.Hooks.EwmhDesktops (addEwmhWorkspaceSort, ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (avoidStruts, checkDock, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog, isFullscreen, isInProperty)
@@ -145,8 +145,8 @@ myKeys c = keymap
         [ ("M-C-<Up>",      addName "Back to the last one"          backToLast)
         , ("M-C-<Left>",    addName "Previous / next workspace"     (goTo Prev))
         , ("M-C-<Right>",   addName "Previous / next workspace"     (goTo Next))
-        , ("M-C-S-<Left>",  addName "Same, taking the window"      (shiftTo Prev real >> goTo Prev))
-        , ("M-C-S-<Right>", addName "Same, taking the window"      (shiftTo Next real >> goTo Next))
+        , ("M-C-S-<Left>",  addName "Same, taking the window"      (takeTo Prev))
+        , ("M-C-S-<Right>", addName "Same, taking the window"      (takeTo Next))
         ]
 
       ^++^ section "Monitors"
@@ -177,6 +177,7 @@ myKeys c = keymap
     -- away, and stepping onto it showed the terminal tiled (Shift: lost a window)
     real = ignoringWSs [scratchpadWorkspaceTag] :: WSType
     goTo way = doTo way real getSortByIndex switchTo
+    takeTo way = doTo way real getSortByIndex (switchWith W.shift)
     backToLast = gets (filter (/= scratchpadWorkspaceTag) . map W.tag . W.hidden . windowset) >>= mapM_ switchTo . take 1
     onScreen i f = screenWorkspace (S i) >>= flip whenJust (windows . f)
 
@@ -280,7 +281,13 @@ keepOverview _ = pure (All True)
 -- along, over the windows there, and fades out (_XM_LEAVE): hidden with the
 -- workspace it is on, it was gone in one frame.
 switchTo :: WorkspaceId -> X ()
-switchTo to = do
+switchTo = switchWith (const id)
+
+-- first: done in the same step, so nothing sees what is in between (Super's
+-- windows took the focus moving on, as a window left for the next workspace,
+-- for a reason to close).
+switchWith :: (WorkspaceId -> WindowSet -> WindowSet) -> WorkspaceId -> X ()
+switchWith first to = do
   ws <- gets windowset
   ring <- filterM (runQuery (resource =? "xm-overview")) (W.index ws)
   case ring of
@@ -289,7 +296,7 @@ switchTo to = do
         leave <- getAtom "_XM_LEAVE"
         io $ changeProperty32 d w leave cARDINAL propModeReplace [1]
       windows (W.focusWindow w . W.greedyView to . W.shiftWin to w)
-    _ -> windows (W.greedyView to)
+    _ -> windows (W.greedyView to . first to)
 
 -- The same for a workspace asked for from outside (a click on the bar, the
 -- overview's own Enter): before ewmh, which only switches. No overview: ewmh.

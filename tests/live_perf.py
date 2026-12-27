@@ -5,15 +5,17 @@ and the NVIDIA card are only watched.
 
 Shares are of one CPU core: 0.01 is 1%.
 """
+import functools
 import os
 import re
 import resource
 import subprocess
+import threading
 import time
 import unittest
 from pathlib import Path
 
-from xmtest import BIN, REPO, cpu_share, wait_for
+from xmtest import BIN, REPO, cpu_share, session_cpu, wait_for
 
 BAR_BUDGET = 0.06          # every bar script together, with the real programs
 RUNNING_BAR_BUDGET = 0.08  # xmobar and the scripts it runs, as they run now
@@ -23,6 +25,7 @@ NET_PANEL_BUDGET = 0.06    # the open net panel with its root half (nethogs, ss,
 #                            Power profile "quiet" on battery: 7.1-10.9% (CPU at ~0.8 GHz), "balanced" on the charger 3.1%
 SLOW_PROFILES = ("quiet", "low-power")   # what laptops call it, by their maker
 FEED = "/usr/local/sbin/xm-netwatch-feed"
+STARTED = time.monotonic()
 
 
 def child_cpu():
@@ -38,6 +41,39 @@ def session_of(pid):
 def pid_of(pattern):
     r = subprocess.run(["pgrep", "-of", pattern], capture_output=True, text=True)
     return int(r.stdout.split()[0]) if r.stdout.strip() else None
+
+
+def pid_cpu(pids):
+    """CPU seconds used so far by these processes (and their reaped children)."""
+    total = 0
+    for pid in pids:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            continue
+        total += sum(int(v) for v in stat[stat.rindex(")") + 2:].split()[11:15])
+    return total / os.sysconf("SC_CLK_TCK")
+
+
+XMOBAR, EVENTS = "^xmobar ", "/.local/bin/xm-events"   # the running copy, not the repo path
+DRAWING = ("Xorg", "picom", "xmobar")
+
+
+def drawing():
+    return {name: pid_of(f"^(/usr/lib/xorg/)?{name}( |$)") for name in DRAWING}
+
+
+@functools.cache
+def at_rest(seconds=10):
+    """The desktop left alone once, for all who ask: {what: its share of a
+    core}. Each its own 10 s took three times as long and said the same."""
+    counters = {what: functools.partial(session_cpu, session_of(pid))
+                for what, pid in ((XMOBAR, pid_of(XMOBAR)), (EVENTS, pid_of(EVENTS))) if pid}
+    pids = [p for p in drawing().values() if p]
+    counters["drawing"] = lambda: pid_cpu(pids)
+    before = {what: count() for what, count in counters.items()}
+    time.sleep(seconds)
+    return {what: (count() - before[what]) / seconds for what, count in counters.items()}
 
 
 class BarScripts(unittest.TestCase):
@@ -71,7 +107,7 @@ class Running(unittest.TestCase):
     """What runs in your session right now (after ./install.sh --no-apt and
     a fresh bar: Alt+Q)."""
 
-    def share_of(self, pattern, seconds=10):
+    def share_of(self, pattern):
         pid = pid_of(pattern)
         if pid is None:
             self.skipTest(f"{pattern} is not running")
@@ -86,15 +122,15 @@ class Running(unittest.TestCase):
                         self.skipTest(f"the running {pattern} is an older copy: log out and in again")
             except OSError:
                 pass
-        return cpu_share(session_of(pid), seconds)
+        return at_rest()[pattern]
 
     def test_running_bar(self):
-        share = self.share_of("^xmobar ")
+        share = self.share_of(XMOBAR)
         print(f"\n  xmobar and its scripts: {share:.1%} of a core")
         self.assertLess(share, RUNNING_BAR_BUDGET)
 
     def test_running_xm_events(self):
-        share = self.share_of("/.local/bin/xm-events")   # the running copy, not the repo path
+        share = self.share_of(EVENTS)
         print(f"\n  xm-events and xm-xwatch: {share:.1%} of a core")
         self.assertLess(share, EVENTS_BUDGET)
 
@@ -117,25 +153,14 @@ class NvidiaSleeps(unittest.TestCase):
         # A program holding it open (LibreWolf's video decoder does) doesn't
         # keep it awake by itself: wait first, then blame only if it's used.
         users = [u for u in users if u != "Xorg"]
-        end = time.monotonic() + 30
+        # the checks before this one don't use the card: their time counts
+        end = max(STARTED + 30, time.monotonic() + 5)
         while status.read_text().strip() != "suspended":
             if time.monotonic() > end:
                 if users:
                     self.skipTest(f"awake, and open in {', '.join(sorted(set(users)))}")
                 self.fail(f"the NVIDIA card stayed {status.read_text().strip()} for 30 s with nothing using it")
             time.sleep(1)
-
-
-def pid_cpu(pids):
-    """CPU seconds used so far by these processes (and their reaped children)."""
-    total = 0
-    for pid in pids:
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
-            continue
-        total += sum(int(v) for v in stat[stat.rindex(")") + 2:].split()[11:15])
-    return total / os.sysconf("SC_CLK_TCK")
 
 
 class BarRedraw(unittest.TestCase):
@@ -147,9 +172,7 @@ class BarRedraw(unittest.TestCase):
     def test_cost_of_showing_the_bar(self):
         if not os.environ.get("DISPLAY"):
             self.skipTest("no DISPLAY: run from your desktop")
-        names = {"Xorg": None, "picom": None, "xmobar": None}
-        for name in names:
-            names[name] = pid_of(f"^(/usr/lib/xorg/)?{name}( |$)")
+        names = drawing()
         if None in names.values():
             self.skipTest(f"not running: {[n for n, p in names.items() if p is None]}")
         bar = subprocess.run(["xdotool", "search", "--classname", "^xmobar$"],
@@ -165,21 +188,17 @@ class BarRedraw(unittest.TestCase):
             self.skipTest("the bar is hidden (a fullscreen window on this workspace): leave fullscreen and run again")
         pids = list(names.values())
 
-        def share(seconds=10):
-            before = pid_cpu(pids)
-            time.sleep(seconds)
-            return (pid_cpu(pids) - before) / seconds
-
-        shown = share()
+        shown = at_rest()["drawing"]
         for w in bar:
             subprocess.run(["xdotool", "windowunmap", w])
         try:
-            time.sleep(1)
-            hidden = share()
+            time.sleep(0.5)   # drawing what was behind it
+            before = pid_cpu(pids)
+            time.sleep(5)
+            hidden = (pid_cpu(pids) - before) / 5
         finally:
             subprocess.run(["xm-bar", "sync"])   # back as xmonad wants it
-        time.sleep(1)
-        self.assertTrue(viewable(), "the bar didn't come back: Alt+Q brings it")
+        wait_for(viewable, 3, what="the bar to come back (Alt+Q brings it)")
         print(f"\n  Xorg + picom + xmobar: {shown:.1%} of a core with the bar shown, "
               f"{hidden:.1%} hidden: drawing it costs {shown - hidden:.1%}")
         self.assertLess(shown - hidden, 0.05, "drawing the bar costs more than 5% of a core")
@@ -200,14 +219,27 @@ class NetPanel(unittest.TestCase):
     def test_root_half_streams_every_source(self):
         proc = subprocess.Popen(["sudo", "-n", FEED], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        time.sleep(1.5)
-        # a lookup for resolvectl monitor to report (example.com: IANA's own test name)
-        subprocess.run(["getent", "hosts", "example.com"], capture_output=True, timeout=10)
-        time.sleep(3)
+        lines = []
+        reader = threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True)
+        reader.start()
+
+        def seen():
+            got = list(lines)
+            return (any(l.startswith("S\t") and "users:((" in l for l in got) and any(l.startswith("S-") for l in got)
+                    and any(l.startswith("N\tRefreshing") for l in got)
+                    and any(l.startswith("D\t") and "example.com" in l for l in got))
+        # a lookup for resolvectl monitor to report (example.com: IANA's own
+        # test name), again till it listens; then no longer than it takes
+        end = time.monotonic() + 6
+        while not seen() and proc.poll() is None and time.monotonic() < end:
+            subprocess.run(["getent", "hosts", "example.com"], capture_output=True, timeout=10)
+            time.sleep(0.3)
         proc.terminate()
-        out, err = proc.communicate(timeout=5)
+        err = proc.stderr.read()
+        proc.wait(5)
+        reader.join(5)
         self.assertNotIn("password", err, "sudo asked for a password: /etc/sudoers.d/xm-netwatch missing")
-        lines = out.splitlines()
+        lines = [l.rstrip("\n") for l in lines]
         tags = {l.split("\t", 1)[0] for l in lines}
         self.assertNotIn("E", tags, [l for l in lines if l.startswith("E")])
         self.assertIn("S-", tags, "no ss snapshot")

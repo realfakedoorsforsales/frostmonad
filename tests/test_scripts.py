@@ -272,7 +272,7 @@ class LiveRunner(unittest.TestCase):
         self.assertEqual(p.returncode, 0, out)
         warned, check, restored, done = self.lines()
         self.assertTrue(warned.startswith("-u critical live-tests "), warned)   # stays up, do-not-disturb too
-        self.assertIn("Settings back at 14:35.", warned)   # 2.5 min, up to a whole minute
+        self.assertIn("Settings back at 14:34.", warned)   # 1.5 min, up to a whole minute
         self.assertEqual((check, restored), ("check", "put back"))
         self.assertIn("live-tests Live checks done Your settings are back", done)
 

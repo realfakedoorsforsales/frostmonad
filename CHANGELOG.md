@@ -6,6 +6,14 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.19.0 — 2026-12-27
+
+- Changing workspace with Super's windows open keeps them open, as on Ubuntu: the windows of
+  the next workspace slide in beside each other, from the side you go to, also none (an empty
+  workspace). Enter, a click or Escape goes on there. It faded out to the plain workspace.
+- The blurred wallpaper behind them goes on round the bar and under it: it ended in a line at
+  the bar's edge, and the margin round the bar stayed bright and sharp.
+
 ## 1.18.1 — 2026-12-27
 
 - Changing workspace with one of Super's views open no longer jumps: the view fades out over

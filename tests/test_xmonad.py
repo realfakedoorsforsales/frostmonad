@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import ImageGrab
 
-from live_screen import MAGENTA, VIDEO, near, pixels
+from live_screen import MAGENTA, VIDEO, colours, near
 from xmtest import BIN, BRIGHTNESS_SYSFS, LOG_STUB, SCREEN, TESTS, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
 
 FOCUSED, UNFOCUSED = (0xC6, 0x78, 0xDD), (0x3B, 0x3B, 0x3B)
@@ -469,7 +469,7 @@ class FlashThroughPicom(XmonadCase):
             t.join()
             with self.subTest(round=n):
                 self.assertGreater(len(seen), 20, "screen grabs too slow to see a flash")
-                flashed = sum(any(near(p, MAGENTA) for p in pixels(im)) for im in seen)
+                flashed = sum(any(near(c, MAGENTA) for _, c in colours(im)) for im in seen)
                 self.assertEqual(flashed, 0, f"the window behind showed in {flashed} of {len(seen)} grabs")
                 self.assertTrue(near(seen[-1].getpixel((SCREEN[0] // 2, 0)), VIDEO), "video never drawn")
 

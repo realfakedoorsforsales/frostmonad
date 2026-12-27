@@ -38,14 +38,14 @@ if [[ ${1:-} == --live ]]; then
     echo "tests/run --live: no DISPLAY; run it from your desktop" >&2
     exit 2
   fi
-  echo "Live checks on your real screen (~2.5 min). They will:" >&2
+  echo "Live checks on your real screen (~75 s). They will:" >&2
   echo "  - switch to two empty workspaces and open test windows there (magenta, dark green)" >&2
   [[ ${XM_LIVE_WALLPAPER:-} == 1 ]] && echo "  - change the wallpaper to the next one and fade back to yours" >&2
   echo "  - show two test pop-ups" >&2
   echo "  - switch the keyboard layout and back (pop-ups), open and close the help window, the net panel and the theme panel" >&2
   echo "  - open a Terminator, btop and a slow window (frosted while it loads) for a few seconds" >&2
-  echo "  - Alt+Tab from a dark-green fullscreen test window and back" >&2
-  echo "  - measure the CPU the bar and background scripts use (~1 min; the bar is hidden for 10 s)" >&2
+  echo "  - Alt+Tab from a dark-green fullscreen test window and back; tap Super over two test windows" >&2
+  echo "  - measure the CPU the bar and background scripts use (~30 s; the bar is hidden for 6 s)" >&2
   echo "then return you to this workspace. Don't touch the keyboard or mouse meanwhile." >&2
   echo "A pop-up says when your settings are back. Ctrl+C ends the check under way, then puts them back." >&2
   # asks first, always: with no terminal to ask in (a script, an agent's
@@ -74,7 +74,7 @@ if [[ ${1:-} == --live ]]; then
       *) popup -u normal live-tests "Live checks cut short" "Check your workspace, layout and bar (Alt+Q)" ;;
     esac || true
   }
-  warn 150 || { echo "tests/run --live: no warning pop-up (is dunst running?), so not started" >&2; exit 1; }
+  warn 90 || { echo "tests/run --live: no warning pop-up (is dunst running?), so not started" >&2; exit 1; }
   while sleep 5; do
     if (( $(date +%s) >= back )); then warn 60 || true; fi
   done >/dev/null 2>&1 &
@@ -83,7 +83,7 @@ if [[ ${1:-} == --live ]]; then
   # -c: Ctrl+C lets the check under way end and clean up after itself;
   # without it no cleanup ran. tee -i outlives it, so python can still write.
   st=0
-  python3 -m unittest discover -c -s . -p 'live_*.py' "$@" 2>&1 | tee -i "$log" || st=$?
+  python3 -m unittest discover -c --durations 8 -s . -p 'live_*.py' "$@" 2>&1 | tee -i "$log" || st=$?
   rc=$st
   exit "$rc"
 fi

@@ -6,11 +6,12 @@ import importlib.machinery
 import importlib.util
 import re
 import sys
+import threading
 import time
 import unittest
 import unittest.mock
 
-from PIL import ImageChops, ImageGrab
+from PIL import Image, ImageChops, ImageGrab
 
 from test_xmonad import XmonadCase
 from xmtest import BIN, REPO, SCREEN, Window, wait_for
@@ -402,36 +403,142 @@ class Windows(Opened):
         self.closed()
         self.focused(self.green)
 
-    def test_another_workspace_closes_it(self):
-        self.open()
+    YELLOW, CYAN = (0xFF, 0xFF, 0), (0, 0xFF, 0xFF)
+
+    def next_door(self):
+        """Two windows on workspace 2, the focus on the cyan one."""
         self.x.key("ctrl+alt+Right")
         wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.yellow = self.window(cls="Yellow", colour="ffff00")
+        self.cyan = self.window(cls="Cyan", colour="00ffff")
+        time.sleep(0.3)
+        shot = self.grab()
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        time.sleep(0.3)
+        return shot
+
+    def goes(self, *keys, to):
+        self.x.key(*keys)
+        wait_for(lambda: self.x.current_ws() == to, 2, what=f"workspace {to + 1}")
+        time.sleep(0.8)
+        self.assertEqual(len(self.spread()), 1, "it closed")
+
+    def there(self):
+        """The colours on the screen: yellow, cyan and those of workspace 1."""
+        seen = {c for _, c in self.grab().getcolors(1 << 24)}
+        return seen & {RED, GREEN, BLUE, self.YELLOW, self.CYAN}
+
+    def test_it_goes_along_to_another_workspace(self):
+        """Its windows beside each other, the focused one picked; closed, it
+        is that workspace to the pixel."""
+        before = self.next_door()
+        self.open()
+        self.goes("ctrl+alt+Right", to=1)
+        self.assertEqual(self.there(), {self.YELLOW, self.CYAN})
+        line = self.grab().crop((0, SCREEN[1] // 2, SCREEN[0], SCREEN[1] // 2 + 1))
+        row = [line.getpixel((x, 0)) for x in range(SCREEN[0])]
+        self.assertLess(row.count(self.CYAN), SCREEN[0] * 0.45, "at its full size")
+        self.assertIn(FOCUS, row[row.index(self.CYAN) - 6:row.index(self.CYAN)], "the focused one isn't picked")
+        self.assertNotIn(FOCUS, row[row.index(self.YELLOW) - 6:row.index(self.YELLOW)])
+        self.x.key("Escape")
         self.closed()
-        self.assertEqual(self.boxes(), {})
+        self.focused(self.cyan)
+        time.sleep(0.2)
+        self.assertIsNone(ImageChops.difference(before, self.grab()).getbbox())
+
+    def test_there_the_keys_pick_and_enter_goes(self):
+        self.next_door()
+        self.open()
+        self.goes("ctrl+alt+Right", to=1)
+        self.x.key("Right", "Return")
+        self.closed()
+        self.focused(self.yellow)
+        self.assertEqual(self.x.current_ws(), 1)
+
+    def test_it_slides(self):
+        """One way without a jump, the next ones in from the right."""
+        self.next_door()
+        self.open()
+        for keys, way in (("ctrl+alt+Right", -1), ("ctrl+alt+Left", 1)):
+            with self.subTest(keys=keys):
+                key = threading.Thread(target=self.x.key, args=(keys,))   # it starts before key() is back
+                key.start()
+                self.addCleanup(key.join)
+                at, end = [], time.monotonic() + 0.8
+                while time.monotonic() < end:
+                    line = ImageGrab.grab(bbox=(0, SCREEN[1] // 2, SCREEN[0], SCREEN[1] // 2 + 1),
+                                          xdisplay=self.x.display).convert("RGB")
+                    row = [line.getpixel((x, 0)) for x in range(0, SCREEN[0], 4)]
+                    if RED in row:   # the last one out; its right edge: the left one is off the screen first
+                        at.append(max(i for i, c in enumerate(row) if c == RED))
+                self.assertGreater(len(set(at)), 2, f"no motion seen: {at}")
+                self.assertEqual([(a, b) for a, b in zip(at, at[1:]) if (b - a) * way < 0], [], at)
+
+    def test_quickly_there_and_back(self):
+        self.next_door()
+        self.open()
+        for keys, to, colours in ((("Right", "Right", "Left"), 1, {self.YELLOW, self.CYAN}),
+                                  (("Left", "Right", "Left"), 0, {RED, GREEN, BLUE})):
+            with self.subTest(keys=keys):
+                self.goes(*(f"ctrl+alt+{k}" for k in keys), to=to)
+                self.assertEqual(self.there(), colours)
+        self.x.key("Escape")
+        self.closed()
+        self.focused(self.blue)
+
+    def test_an_empty_workspace_on_the_way(self):
+        """Nothing to show there; the keys still work and it goes on."""
+        self.open()
+        self.goes("ctrl+alt+Right", to=1)
+        self.assertEqual(self.there(), set())
+        self.x.key("Right", "Down")   # nothing to pick
+        self.goes("ctrl+alt+Left", to=0)
+        self.assertEqual(self.there(), {RED, GREEN, BLUE})
+        self.goes("ctrl+alt+Right", to=1)
+        self.x.key("Return")
+        self.closed()
+        self.x.key("ctrl+alt+Left")
+        self.focused(self.blue)
+
+    def test_taking_a_window_along(self):
+        self.open()
+        self.goes("ctrl+alt+shift+Right", to=1)
+        self.assertEqual(self.there(), {BLUE})
+        self.x.key("Escape")
+        self.closed()
+        self.focused(self.blue)
+
+    def test_a_bar_that_hides_there(self):
+        """Fullscreen video: its place is covered too, a moment later."""
+        bar, b = self.bar_on_a_bright_wallpaper()
+        self.open()
+        self.x.key("ctrl+alt+Right")
+        bar.hide()
+        time.sleep(1)
+        self.assertLess(max(self.x.pixel(500, b["y"] + 12)), 80)
 
     def test_the_mouse_takes_no_focus_on_another_workspace(self):
         """It lies over one window there, the focus belongs to the other."""
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
-        under = self.window(cls="Under", colour="ffff00")
-        other = self.window(cls="Other", colour="00ffff")
-        self.x.key("ctrl+alt+Left")
-        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
-        i = under.info()
+        self.next_door()
+        i = self.yellow.info()
         self.open()
         self.x._run("xdotool", "mousemove", str(i["x"] + i["width"] // 2), str(i["y"] + i["height"] // 2))
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.goes("ctrl+alt+Right", to=1)
+        self.x.key("Escape")
         self.closed()
         time.sleep(0.4)
-        self.focused(other)
+        self.focused(self.cyan)
 
-    def test_super_as_it_fades_shows_the_new_workspace(self):
+    def test_another_workspace_as_they_go_back(self):
+        """Closing already: it doesn't come along."""
+        self.next_door()
         self.open()
-        self.x._run("xdotool", "key", "ctrl+alt+Right", "sleep", "0.05", "key", "ctrl+alt+Left", "key", "Super_L")
-        time.sleep(1.0)
-        self.assertEqual(len(self.spread()), 1)
-        self.assertEqual(self.x.current_ws(), 0)
+        self.x._run("xdotool", "key", "Escape", "sleep", "0.05", "key", "ctrl+alt+Right")
+        self.closed()
+        time.sleep(0.3)
+        self.assertEqual(self.x.current_ws(), 1)
+        self.focused(self.cyan)
 
     def test_windows_behind_a_full_one_have_their_picture(self):
         """Full layout: X has none of the two behind, the watcher does. The one
@@ -460,15 +567,32 @@ class Windows(Opened):
         wait_for(lambda: yellow() > 20 * 60 * 40, 5, what="its new picture")
         self.assertTrue(self.spread())
 
-    def test_it_leaves_the_bar_alone(self):
-        bar = Window(self.x, window_type="dock", cls="xmobar", size=f"{SCREEN[0]}x24", colour="ff00ff", paint_delay=0)
+    def bar_on_a_bright_wallpaper(self):
+        """A bar as yours: a margin round it, wallpaper there. Its place."""
+        paper = self.sb.root / "paper.png"
+        Image.new("RGB", SCREEN, (200, 200, 200)).save(paper)
+        self.x._run("feh", "--no-fehbg", "--bg-fill", str(paper))
+        bar = Window(self.x, window_type="dock", cls="xmobar", size=f"{SCREEN[0] - 200}x24", colour="ff00ff",
+                     paint_delay=0)
         self.addCleanup(bar.close)
         time.sleep(0.5)
-        i = self.x.info(self.open())
-        b = bar.info()
-        self.assertGreaterEqual(i["y"], b["y"] + b["height"])
-        self.assertEqual(i["y"] + i["height"], SCREEN[1])
-        self.assertEqual(self.x.pixel(SCREEN[0] // 2, b["y"] + 12), (255, 0, 255))
+        return bar, bar.info()
+
+    def test_the_blur_goes_on_round_the_bar(self):
+        """The bar shows as it was, and what is beside it is dark as the rest:
+        that stayed the bright wallpaper."""
+        _, b = self.bar_on_a_bright_wallpaper()
+        beside = 2, b["y"] + 12   # left of the windows too
+        self.assertEqual(self.x.pixel(*beside), (200, 200, 200))
+        w = self.open()
+        shot = self.grab()
+        self.assertEqual({shot.getpixel((x, b["y"] + y)) for x in (b["x"], b["x"] + b["width"] - 1, 500)
+                          for y in (0, 12, 23)}, {(255, 0, 255)}, "the bar is covered")
+        self.assertLess(max(shot.getpixel(beside)), 80)
+        self.assertEqual(shot.getpixel(beside), shot.getpixel((SCREEN[0] // 2, SCREEN[1] - 5)), "not the same blur")
+        self.assertEqual([self.x.info(w)[k] for k in ("x", "y", "width", "height")], [0, 0, *SCREEN])
+        self.assertGreater(min(y for _, y, _, _ in self.boxes(shot).values()), b["y"] + b["height"] + 20,
+                           "a window under the bar")
 
     def test_an_empty_workspace_shows_all_of_them(self):
         """One tap or two: the second doesn't close what the first opened."""

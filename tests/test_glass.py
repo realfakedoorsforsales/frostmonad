@@ -141,8 +141,8 @@ class Workspaces(GlassWindow):
 
 
 class LeavingTheWorkspace(GlassWindow):
-    """Both views of Super fade out over the workspace you go to: they were
-    gone in one frame."""
+    """The workspaces fade out over the one you go to: they were gone in one
+    frame."""
 
     def setUp(self):
         super().setUp()
@@ -160,13 +160,6 @@ class LeavingTheWorkspace(GlassWindow):
         self.assertOnce(seen, start, 0xe0, f"{keys}: the other workspace")
         self.assertLess(max(b - a for a, b in zip(seen, seen[1:])), (0xe0 - start) * 0.75, f"a jump: {seen}")
         wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == self.other.id, 2, what="the focus there")
-
-    def test_the_windows(self):
-        self.press("Super_L")
-        wait_for(lambda: self.find("xm-spread"), 5, what="the windows' view")
-        time.sleep(0.8)
-        self.fades("ctrl+alt+Right", (100, 500, 104, 504))   # beside the one window
-        self.closed("xm-spread")
 
     def test_the_workspaces(self):
         for keys in ("ctrl+alt+Right", "Return"):

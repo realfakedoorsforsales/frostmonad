@@ -6,7 +6,8 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 ## Keys
 - Alt = xmonad/system (windows, layouts, resize, workspaces); Super+letter = programs;
   Super alone (a tap) = this workspace's windows shrink to beside each other,
-  as Ubuntu's (no titles, no panel round them); two quick taps = all workspaces.
+  as Ubuntu's (no titles, no panel round them; a workspace switch slides on to the
+  next one's windows, still open); two quick taps = all workspaces.
   Never mix Mod+Shift into the program scheme.
 - Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
   Alt+Space = window layout. Alt+/ = help window, Alt+Ctrl+/ = net panel, Alt+Ctrl+Z = night

@@ -3,9 +3,10 @@
 
 A tap: this workspace's windows shrink from where they are to beside each other
 over the blurred wallpaper, from left to right as they stood; the one you pick
-grows back to its place, and the others with it. They are the windows' own live
+grows back to its place, and the others with it. Changing workspace meanwhile
+slides on to the windows there, or to none. They are the windows' own live
 pictures (a video plays on), drawn by the graphics card in a window that covers
-the workspace but not the bar; the programs themselves are not resized.
+the monitor, with a hole for the bar; the programs themselves are not resized.
 
     ← → ↑ ↓, wheel, mouse   pick one
     Enter, Space, click     go to it
@@ -125,6 +126,10 @@ class XSetWindowAttributes(ctypes.Structure):
 
 class XineramaScreenInfo(ctypes.Structure):
     _fields_ = [("number", I)] + [(name, ctypes.c_short) for name in ("x", "y", "width", "height")]
+
+
+class XRectangle(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_short), ("y", ctypes.c_short), ("width", ctypes.c_ushort), ("height", ctypes.c_ushort)]
 
 
 class XRenderColor(ctypes.Structure):
@@ -561,7 +566,8 @@ class Pane:
         self.id, self.box, self.shown = window, outside(attributes), attributes.map_state == IS_VIEWABLE
         self.border = attributes.border_width
         self.spot = self.at = self.box
-        self.levels, self.damage, self.stale = [], None, True
+        self.levels, self.stale = [], True
+        self.live, self.drawn = True, False   # its own picture, not one kept; it drew something since it is here
 
 
 class Spread(X):
@@ -573,8 +579,13 @@ class Spread(X):
         x11.XSelectInput(self.dpy, self.root, PROPERTY_CHANGE)
         self.done = self.changed = False
         self.t, self.start, self.goal, self.since = 0, 0, 0, 0   # 0: in their places, 1: beside each other
-        self.lost = self.leaving = None   # since when: the focus went; the workspace changed
-        self.back_at = 0                  # a tap brought them back as they went
+        # each workspace gone to is one screen on a strip; which one is in view (between two: on the way)
+        self.screen, self.at, self.away, self.turned = 0, 0, 0, 0
+        self.passed = {}                  # screens sliding out: ([panes], the picked one)
+        self.kept, self.damages = {}, {}  # window -> its last picture, its damage
+        self.refit = None                 # when to look at the bar again
+        self.lost = self.leaving = None   # since when: the focus went; the workspace changed, and they go
+        self.back_at = 0                  # a tap brought them back as they went, or the workspace changed
         self.handed = False               # the mouse and the keys are the new workspace's
 
     def run(self):
@@ -588,16 +599,10 @@ class Spread(X):
         if self.view() == 2:
             return
         x11.XSetSelectionOwner(self.dpy, mine, self.win, 0)   # so xmonad finds it, till this program ends
-        self.space = self.workspace()
-        # from left to right as they stand; behind each other: as Alt+Tab takes them
-        order = self.numbers(self.root, self.atom("_NET_CLIENT_LIST"), XA_WINDOW)
-        self.panes = sorted((Pane(w, a) for w, on, a in self.windows() if on == self.space),
-                            key=lambda p: (p.box[0] + p.box[2] / 2, p.box[1] + p.box[3] / 2, order.index(p.id)))
+        self.gather()
         if not self.panes:
             x11.XCloseDisplay(self.dpy)
             restart([])
-        self.focused = (self.numbers(self.root, self.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW) or [0])[0]
-        self.chosen = next((p for p in self.panes if p.id == self.focused), self.panes[0])
         self.prepare()
         while (left := ready - time.monotonic()) > 0:   # a second tap?
             ev = self.event(left)
@@ -622,25 +627,57 @@ class Spread(X):
         x11.XNextEvent(self.dpy, ctypes.byref(ev))
         return ev
 
-    def area(self):
-        """The part of the windows' monitor the bar leaves: (x, y, width, height)."""
+    def gather(self):
+        """The windows of the workspace you are on, and which one has the focus."""
+        self.space = self.workspace()
+        # from left to right as they stand; behind each other: as Alt+Tab takes them
+        order = self.numbers(self.root, self.atom("_NET_CLIENT_LIST"), XA_WINDOW)
+        self.panes = sorted((Pane(w, a) for w, on, a in self.windows() if on == self.space),
+                            key=lambda p: (p.box[0] + p.box[2] / 2, p.box[1] + p.box[3] / 2, order.index(p.id)))
+        self.focused = self.active()
+        self.chosen = self.window_of(self.focused) or (self.panes[0] if self.panes else None)
+
+    def active(self):
+        return (self.numbers(self.root, self.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW) or [0])[0]
+
+    def monitor(self):
+        """The one the windows are on: (x, y, width, height)."""
         n = I()
         screens = xinerama.XineramaQueryScreens(self.dpy, ctypes.byref(n))
         root = self.attributes(self.root)
         monitors = [(s.x, s.y, s.width, s.height) for s in screens[:n.value]] if screens else []
         x, y, w, h = self.chosen.box
         at = x + w // 2, y + h // 2
-        mx, my, mw, mh = next((m for m in monitors if m[0] <= at[0] < m[0] + m[2] and m[1] <= at[1] < m[1] + m[3]),
-                              (0, 0, root.width, root.height))
+        return next((m for m in monitors if m[0] <= at[0] < m[0] + m[2] and m[1] <= at[1] < m[1] + m[3]),
+                    (0, 0, root.width, root.height))
+
+    def bars(self):
+        """The bar and the tray on that monitor: [(x, y, width, height)]."""
+        mx, my, mw, mh = self.room
+        boxes = [outside(a) for a in map(self.attributes, self.of_type("DOCK")) if a]
+        return [(x, y, w, h) for x, y, w, h in boxes if mx <= x + w // 2 < mx + mw and my <= y + h // 2 < my + mh]
+
+    def area(self):
+        """The part of that monitor they leave: (x, y, width, height)."""
+        mx, my, mw, mh = self.room
         top, bottom = my, my + mh
-        for d in self.of_type("DOCK"):
-            x, y, w, h = outside(self.attributes(d))
-            if mx <= x + w // 2 < mx + mw and my <= y + h // 2 < my + mh:
-                if y + h // 2 < my + mh // 2:
-                    top = max(top, y + h)
-                else:
-                    bottom = min(bottom, y)
+        for _, y, _, h in self.around:
+            if y + h // 2 < my + mh // 2:
+                top = max(top, y + h)
+            else:
+                bottom = min(bottom, y)
         return mx, top, mw, bottom - top
+
+    def cut_out(self):
+        """The bar shows through a hole in its shape: the blurred wallpaper
+        goes on round it and under it, as the wallpaper does. Left out as a
+        strip, the blur ended at its edge and the rest stayed bright."""
+        self.around = self.bars()
+        holes = (XRectangle * len(self.around))(*((x - self.room[0], y - self.room[1], w, h)
+                                                  for x, y, w, h in self.around))
+        xext.XShapeCombineMask(self.dpy, self.win, 0, 0, 0, 0, 0)
+        if holes:
+            xext.XShapeCombineRectangles(self.dpy, self.win, 0, 0, 0, holes, len(holes), 3, 0)   # 3: taken away
 
     def of_type(self, kind):
         """The windows of a type that are shown, the lowest first."""
@@ -653,11 +690,38 @@ class Spread(X):
 
     def prepare(self):
         """All that needn't wait: the window, what is behind, where they go."""
-        ax, ay, w, h = self.room = self.area()
+        self.room = self.monitor()
+        x11.XSetClassHint(self.dpy, self.win, ctypes.byref(XClassHint(b"xm-spread", b"xm-spread")))
+        x11.XStoreName(self.dpy, self.win, b"Windows")
+        base = I()
+        damage = xdamage.XDamageQueryExtension(self.dpy, ctypes.byref(base), ctypes.byref(I()))
+        self.damaged = base.value if damage else -1
+        # the other workspaces' windows as they looked last: X forgets that as it shows them again
+        argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
+        for w, on, _ in self.windows():
+            kept = self.numbers(w, self.thumb, XA_PIXMAP) if on != self.space else []
+            if len(kept) == 3:
+                self.kept[w] = self.picture(kept[0], argb), tuple(kept[1:])
+        self.stage()
+        self.seat()
+
+    def seat(self):
+        """Where they go, and their pictures."""
+        ax, ay, w, h = self.area()
         aside, above = round(w * 0.04), round(h * 0.06)
         for p, spot in zip(self.panes, beside([p.box[2:] for p in self.panes],
                                               (ax + aside, ay + above, w - 2 * aside, h - 2 * above))):
             p.spot = spot
+            self.levels(p, None if p.drawn else self.kept.get(p.id))
+            if self.damaged >= 0 and p.shown and p.id not in self.damages:
+                self.damages[p.id] = xdamage.XDamageCreate(self.dpy, p.id, 3)   # 3: once, till it is looked at
+            elif p.id in self.damages:
+                xdamage.XDamageSubtract(self.dpy, self.damages[p.id], 0, 0)
+        self.places()
+
+    def stage(self):
+        """The window, over the whole monitor but the bar, and what is behind them."""
+        ax, ay, w, h = self.room
         root = self.attributes(self.root)
         fmt = xrender.XRenderFindVisualFormat(self.dpy, root.visual)
 
@@ -680,29 +744,29 @@ class Spread(X):
                 xrender.XRenderComposite(self.dpy, OP_SRC, src, 0, dst, ax, ay, 0, 0, 0, 0, w, h)
                 xrender.XRenderFreePicture(self.dpy, src)
             self.fill(dst, (0, 0, 0), shade, (0, 0, w, h))
-        base = I()
-        damage = xdamage.XDamageQueryExtension(self.dpy, ctypes.byref(base), ctypes.byref(I()))
-        self.damaged = base.value if damage else -1
-        for p in self.panes:
-            self.levels(p, max(p.spot[2] / p.box[2], 0.01))
-            if damage and p.shown:
-                p.damage = xdamage.XDamageCreate(self.dpy, p.id, 3)   # 3: once, till it is looked at
         self.window = self.picture(self.win, fmt)
-        x11.XSetClassHint(self.dpy, self.win, ctypes.byref(XClassHint(b"xm-spread", b"xm-spread")))
-        x11.XStoreName(self.dpy, self.win, b"Windows")
         x11.XMoveResizeWindow(self.dpy, self.win, ax, ay, w, h)
+        self.cut_out()
 
-    def levels(self, p, scale):
-        """Its picture and the halves of it down to about this scale."""
+    def levels(self, p, kept=None):
+        """Its picture and the halves of it down to about the size it gets.
+        kept: the last one, for a window just shown again: its program is still
+        drawing the new one."""
         argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
-        got = self.picture_of(p.id)
-        if not got:
-            kept = self.numbers(p.id, self.thumb, XA_PIXMAP)
-            if len(kept) != 3:
+        got = None if kept else self.picture_of(p.id)
+        p.live = bool(got)
+        if got:
+            pixmap, w, h, fmt = got
+            first = self.picture(pixmap, fmt)
+        elif kept:
+            first, (w, h) = kept
+        else:
+            thumb = self.numbers(p.id, self.thumb, XA_PIXMAP)
+            if len(thumb) != 3:
                 return
-            got = (*kept, argb)
-        pixmap, w, h, fmt = got
-        p.levels = [(self.picture(pixmap, fmt), (w, h))]
+            first, w, h = self.picture(thumb[0], argb), *thumb[1:]
+        p.levels, p.stale = [(first, (w, h))], True
+        scale = max(p.spot[2] / p.box[2], 0.01)
         while w / 2 >= p.box[2] * scale and h >= 2:
             w, h = math.ceil(w / 2), math.ceil(h / 2)
             half = x11.XCreatePixmap(self.dpy, self.root, w, h, 32)
@@ -761,19 +825,29 @@ class Spread(X):
         while not self.done:
             self.catch_up()
             now = time.monotonic()
-            moving = self.leaving or self.t != self.goal
+            moving = self.leaving or self.t != self.goal or self.at != self.screen
             if self.lost and now >= self.lost + LOST:
                 self.lost = None
-                active = self.numbers(self.root, self.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW)
-                if self.goal and now < self.back_at + 0.5 and active == [self.focused]:
-                    x11.XSetInputFocus(self.dpy, self.win, 1, 0)   # xmonad only now did what back_to asked
+                if self.goal and now < self.back_at + 0.5 and self.active() == self.focused:
+                    x11.XSetInputFocus(self.dpy, self.win, 1, 0)   # xmonad only now got to it
                 elif self.goal and not self.leaving:
                     self.back_to(None)
+            elif self.refit and now >= self.refit:
+                self.refit = None
+                for p in self.panes:   # drawn before it was looked at
+                    if p.shown and not p.live:
+                        self.levels(p)
+                        self.changed = True
+                if self.goal and self.bars() != self.around:   # fullscreen video hides the bar, only there
+                    self.cut_out()
+                    self.seat()
+                    self.changed = True
             elif (moving or self.changed) and now >= due:
                 due = now + (1 / 60 if moving else 1 / 30)
                 (self.fade if self.leaving else self.frame)(now)
             else:
-                until = min(due if moving or self.changed else math.inf, self.lost + LOST if self.lost else math.inf)
+                until = min(due if moving or self.changed else math.inf, self.lost + LOST if self.lost else math.inf,
+                            self.refit or math.inf)
                 ev = self.event(max(0, until - now) if until < math.inf else None)
                 if ev:
                     self.handle(ev)
@@ -787,8 +861,45 @@ class Spread(X):
                 break
             self.handle(ev)
 
+    def arrive(self):
+        """Another workspace: its windows slide in, beside each other already,
+        as these slide out."""
+        for wait in (0.02, 0):
+            if not self.in_view():
+                break
+            time.sleep(wait)   # one taken along: xmonad says so a moment after the workspace
+        else:
+            self.leave()   # you went to another monitor
+            return
+        way = 1 if (self.workspace() - self.space) % COUNT <= COUNT // 2 else -1   # 1 comes after 9
+        self.kept.update((p.id, p.levels[0]) for p in self.panes if p.levels)
+        self.passed[self.screen] = self.panes_up, self.chosen
+        self.screen += way
+        self.passed.pop(self.screen, None)
+        self.away, self.turned = self.at, time.monotonic()
+        self.gather()
+        self.seat()
+        self.lost, self.back_at, self.refit = None, self.turned, self.turned + 0.4
+        x11.XSetInputFocus(self.dpy, self.win, 1, 0)   # xmonad gave it to a window there
+
+    def in_view(self):
+        """Is the workspace they are of still shown, on this monitor?"""
+        for p in self.panes:
+            a = self.attributes(p.id) if p.shown else None
+            if (a and a.map_state == IS_VIEWABLE
+                    and self.numbers(p.id, self.atom("_NET_WM_DESKTOP"), XA_CARDINAL) == [self.space]):
+                return True
+        return False
+
+    def arrived(self):
+        self.passed.clear()
+        for p in self.panes:
+            if p.drawn and not p.live:
+                self.levels(p)
+                self.changed = True
+
     def leave(self):
-        """Another workspace: they stay as they are and fade out over it."""
+        """They stay as they are and fade out over what is there now."""
         if not self.leaving:
             self.leaving = time.monotonic()
             x11.XSetSelectionOwner(self.dpy, self.atom("_XM_SPREAD"), 0, 0)   # Super opens the new one's
@@ -802,7 +913,7 @@ class Spread(X):
         if gone > 0.1 and not self.handed:   # xmonad has said by now which window has the focus there
             self.handed = True
             xext.XShapeCombineRectangles(self.dpy, self.win, 2, 0, 0, None, 0, 0, 0)
-            active = (self.numbers(self.root, self.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW) or [0])[0]
+            active = self.active()
             if active and self.numbers(active, self.atom("_NET_WM_DESKTOP"), XA_CARDINAL) == [self.workspace()]:
                 self.focus(active)   # not the one the mouse is over
         opacity = round(0xffffffff * FADE_TOP * (1 - gone))
@@ -814,12 +925,17 @@ class Spread(X):
         """Fast at first, then slower."""
         passed = min(1, (now - self.since) / MOVE)
         self.t = self.goal if passed == 1 else self.goal + (self.start - self.goal) * (1 - passed) ** 3
+        self.changed = False
+        if self.at != self.screen:
+            slid = min(1, (now - self.turned) / MOVE)
+            self.at = self.screen if slid == 1 else self.screen + (self.away - self.screen) * (1 - slid) ** 3
+            if slid == 1:
+                self.arrived()
         if self.goal == 0:
             if self.workspace() != self.space:
                 self.leave()
                 return
             self.places()
-        self.changed = False
         self.paint()
         w, h = self.room[2:]
         xrender.XRenderComposite(self.dpy, OP_SRC, self.canvas, 0, self.window, 0, 0, 0, 0, 0, 0, w, h)
@@ -841,15 +957,22 @@ class Spread(X):
         self.panes_up = sorted(self.panes, key=lambda p: (p.shown, stack.get(p.id, 0)))
 
     def paint(self):
-        """As far as they are on their way (self.t)."""
-        t, (ax, ay, w, h) = self.t, self.room
+        """As far as they are on their way (self.t, self.at)."""
+        t, (w, h) = self.t, self.room[2:]
         xrender.XRenderComposite(self.dpy, OP_SRC, self.sharp, 0, self.canvas, 0, 0, 0, 0, 0, 0, w, h)
         self.see_through(t, lambda mask: xrender.XRenderComposite(
             self.dpy, OP_OVER, self.blurred, mask, self.canvas, 0, 0, 0, 0, 0, 0, w, h))
-        for p in self.panes_up:
+        for screen, (panes, chosen) in [*self.passed.items(), (self.screen, (self.panes_up, self.chosen))]:
+            if abs(screen - self.at) < 1:
+                self.paint_screen(panes, chosen, round((screen - self.at) * w))
+
+    def paint_screen(self, panes, chosen, slid):
+        t, (ax, ay, _, _) = self.t, self.room
+        for p in panes:
             if p.stale:
                 self.refresh(p)
             left, top, right, bottom = (round(a + (b - a) * t) for a, b in zip(edges(p.box), edges(p.spot)))
+            left, right = left + slid, right + slid
             p.at = box = left - ax, top - ay, max(1, right - left), max(1, bottom - top)
             # behind others: not through a see-through one while they stand in their places
             solid = 1 if p.shown else min(1, t * 4)
@@ -860,7 +983,7 @@ class Spread(X):
             else:
                 self.fill(self.canvas, PLAIN, solid, box)
             # over the window's own border too: the focused one's is as bright as the picked one's
-            out, colour = (3, FOCUS) if p is self.chosen else (1, PURPLE)
+            out, colour = (3, FOCUS) if p is chosen else (1, PURPLE)
             line = out + math.ceil(p.border * box[2] / p.box[2])
             x, y, bw, bh = box[0] - out, box[1] - out, box[2] + 2 * out, box[3] + 2 * out
             for side in ((x, y, bw, line), (x, y + bh - line, bw, line),
@@ -882,14 +1005,24 @@ class Spread(X):
         going = self.goal == 0
         if ev.type == self.damaged:
             for p in self.panes:
-                if p.id == ev.property.window and p.damage:
-                    xdamage.XDamageSubtract(self.dpy, p.damage, 0, 0)
+                if p.id == ev.property.window and p.id in self.damages:
+                    xdamage.XDamageSubtract(self.dpy, self.damages[p.id], 0, 0)
+                    p.drawn = True
+                    if not p.live and self.at == self.screen:
+                        self.levels(p)
                     p.stale = self.changed = True
         elif self.leaving:
             pass
         elif ev.type == PROPERTY_NOTIFY and ev.property.window == self.root:
             if ev.property.atom == self.atom("_NET_CURRENT_DESKTOP") and self.workspace() != self.space:
-                self.leave()
+                if going:
+                    self.leave()
+                else:
+                    self.arrive()
+            elif ev.property.atom == self.atom("_NET_ACTIVE_WINDOW") and time.monotonic() < self.back_at + 0.5:
+                was, self.focused = self.focused, self.active()   # said a moment after the workspace
+                if self.chosen is (self.window_of(was) or self.panes[:1] and self.panes[0]):
+                    self.choose(self.window_of(self.focused))
             elif ev.property.atom == self.atom("_XM_OVERVIEW") and self.view() == 2 and not going:
                 self.back_to(self.window_of(self.focused))   # a tap brought them back, the next is for the ring
         elif ev.type == PROPERTY_NOTIFY and ev.property.window == self.win and ev.property.atom == self.toggle:
@@ -927,7 +1060,8 @@ class Spread(X):
             self.changed = True
 
     def step(self, by):
-        self.choose(self.panes[(self.panes.index(self.chosen) + by) % len(self.panes)])
+        if self.panes:
+            self.choose(self.panes[(self.panes.index(self.chosen) + by) % len(self.panes)])
 
     def key(self, sym):
         if sym in (0xff0d, 0xff8d, 0x20):                 # Return, KP_Enter, space
@@ -938,7 +1072,7 @@ class Spread(X):
             self.step(-1)
         elif sym in (0xff53, 0xff98):                     # Right, KP_Right
             self.step(1)
-        elif sym in (0xff52, 0xff97, 0xff54, 0xff99):     # Up, Down: to the nearest one in that row
+        elif sym in (0xff52, 0xff97, 0xff54, 0xff99) and self.panes:   # Up, Down: to the nearest one in that row
             self.choose(above_or_below(self.panes, self.chosen, -1 if sym in (0xff52, 0xff97) else 1))
 
 
