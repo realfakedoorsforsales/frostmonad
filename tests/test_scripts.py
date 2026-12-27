@@ -1396,8 +1396,8 @@ class SwipeDecision(unittest.TestCase):
 
     def test_the_keys_are_xmonads(self):
         src = (REPO / "xmonad" / "xmonad.hs").read_text()
-        self.assertIn('("M-C-<Right>",   addName "Previous / next workspace"     (moveTo Next real))', src)
-        self.assertIn('("M-C-<Left>",    addName "Previous / next workspace"     (moveTo Prev real))', src)
+        self.assertIn('("M-C-<Right>",   addName "Previous / next workspace"     (goTo Next))', src)
+        self.assertIn('("M-C-<Left>",    addName "Previous / next workspace"     (goTo Prev))', src)
         self.assertIn('spawnOnce "xm-gestures"', src)
 
     def test_ignored(self):

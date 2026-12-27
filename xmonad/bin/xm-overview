@@ -59,9 +59,10 @@ DIM = 0.45             # and how opaque they are
 COUNT = 9              # xmonad.hs, myWorkspaces
 SLIDE_MS = 180         # the ring turning by one
 TOUCHPAD_MS = 120      # two fingers send ~60 scrolls a second: one turn per this long
-FADE_MS = 200          # closing: as the help window
+FADE_MS = 200          # closing: as the help window; the windows' view when the workspace changes
 FADE_TOP = 0.89        # from here: 0.90-0.99 is frost.glsl's frost band
 TWICE = 250            # ms: xmonad.hs, twiceTime
+LOST = 0.03            # seconds after the focus went: is it another workspace?
 MOVE = 0.25            # seconds the windows take to their places and back
 LARGEST = 0.7          # their size at most, of the real one: one alone still shrinks
 BLUR = 16              # the wallpaper behind them, blurred: shrunk so many times and back
@@ -572,6 +573,8 @@ class Spread(X):
         x11.XSelectInput(self.dpy, self.root, PROPERTY_CHANGE)
         self.done = self.changed = False
         self.t, self.start, self.goal, self.since = 0, 0, 0, 0   # 0: in their places, 1: beside each other
+        self.lost = self.leaving = None   # since when: the focus went; the workspace changed
+        self.handed = False               # the mouse and the keys are the new workspace's
 
     def run(self):
         ready = time.monotonic() + TWICE / 1000
@@ -747,28 +750,59 @@ class Spread(X):
         self.move(0)
         if p:
             self.focused = p.id
-            x11.XChangeProperty(self.dpy, p.id, self.go, XA_CARDINAL, 32, 0, (L * 1)(1), 1)
+            self.focus(p.id)
+
+    def focus(self, w):
+        x11.XChangeProperty(self.dpy, w, self.go, XA_CARDINAL, 32, 0, (L * 1)(1), 1)
 
     def loop(self):
         due = time.monotonic()
         while not self.done:
             now = time.monotonic()
-            moving = self.t != self.goal
-            if (moving or self.changed) and now >= due:
+            moving = self.leaving or self.t != self.goal
+            if self.lost and now >= self.lost + LOST:
+                self.lost = None
+                if self.goal and not self.leaving:
+                    self.back_to(None)
+            elif (moving or self.changed) and now >= due:
                 due = now + (1 / 60 if moving else 1 / 30)
-                self.frame(now)
+                (self.fade if self.leaving else self.frame)(now)
             else:
-                ev = self.event(due - now if moving or self.changed else None)
+                until = min(due if moving or self.changed else math.inf, self.lost + LOST if self.lost else math.inf)
+                ev = self.event(max(0, until - now) if until < math.inf else None)
                 if ev:
                     self.handle(ev)
+
+    def leave(self):
+        """Another workspace: they stay as they are and fade out over it."""
+        if not self.leaving:
+            self.leaving = time.monotonic()
+            x11.XSetSelectionOwner(self.dpy, self.atom("_XM_SPREAD"), 0, 0)   # Super opens the new one's
+
+    def fade(self, now):
+        """In even steps, below the frost band."""
+        gone = (now - self.leaving) * 1000 / FADE_MS
+        if gone >= 1:
+            self.done = True
+            return
+        if gone > 0.1 and not self.handed:   # xmonad has said by now which window has the focus there
+            self.handed = True
+            xext.XShapeCombineRectangles(self.dpy, self.win, 2, 0, 0, None, 0, 0, 0)
+            active = (self.numbers(self.root, self.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW) or [0])[0]
+            if active and self.numbers(active, self.atom("_NET_WM_DESKTOP"), XA_CARDINAL) == [self.workspace()]:
+                self.focus(active)   # not the one the mouse is over
+        opacity = round(0xffffffff * FADE_TOP * (1 - gone))
+        x11.XChangeProperty(self.dpy, self.win, self.atom("_NET_WM_WINDOW_OPACITY"), XA_CARDINAL, 32, 0,
+                            (L * 1)(opacity), 1)
+        x11.XSync(self.dpy, 0)
 
     def frame(self, now):
         """Fast at first, then slower."""
         passed = min(1, (now - self.since) / MOVE)
         self.t = self.goal if passed == 1 else self.goal + (self.start - self.goal) * (1 - passed) ** 3
         if self.goal == 0:
-            if self.workspace() != self.space:   # gone from here
-                self.done = True
+            if self.workspace() != self.space:
+                self.leave()
                 return
             self.places()
         self.changed = False
@@ -835,6 +869,11 @@ class Spread(X):
                 if p.id == ev.property.window and p.damage:
                     xdamage.XDamageSubtract(self.dpy, p.damage, 0, 0)
                     p.stale = self.changed = True
+        elif self.leaving:
+            pass
+        elif ev.type == PROPERTY_NOTIFY and ev.property.window == self.root:
+            if ev.property.atom == self.atom("_NET_CURRENT_DESKTOP") and self.workspace() != self.space:
+                self.leave()
         elif ev.type == PROPERTY_NOTIFY and ev.property.window == self.win and ev.property.atom == self.toggle:
             if going:        # Super as they go back: here again
                 self.move(1)
@@ -843,9 +882,10 @@ class Spread(X):
         elif going:
             pass
         elif ev.type == FOCUS_OUT:
-            # another window has it (Alt+Tab, a program that opened); not a key grab, nor the mouse's
+            # another window has it (Alt+Tab, a program that opened); not a key grab, nor the
+            # mouse's. They go back, but not on the way to another workspace: that shows a moment later
             if ev.focus.mode in (0, 3) and ev.focus.detail < 5:
-                self.back_to(None)
+                self.lost = time.monotonic()
         elif ev.type == KEY_PRESS:
             self.key(x11.XLookupKeysym(ctypes.byref(ev.input), 0))
         elif ev.type == MOTION:
@@ -1150,7 +1190,8 @@ def ring_view():
         return True
 
     def tapped(_w, e):
-        """Super again: xmonad marks the window _XM_TOGGLE, or _XM_BROUGHT if
+        """Another workspace: xmonad takes this window along and marks it
+        _XM_LEAVE, to fade out there (switchTo). Super again: it marks it _XM_TOGGLE, or _XM_BROUGHT if
         it is hidden already, with the workspace just left. Going away by then,
         what the taps ask for opens once it is gone (they did nothing). Not
         going at the second of two: the first opened it, on an empty workspace."""
@@ -1158,7 +1199,7 @@ def ring_view():
         name = e.atom.name()
         if name == "_XM_BROUGHT" or (name == "_XM_TOGGLE" and (closing or leaving)):
             again = True
-        elif name == "_XM_TOGGLE" and x.view() != 2:
+        elif name == "_XM_LEAVE" or (name == "_XM_TOGGLE" and x.view() != 2):
             close()
 
     def go(i):
@@ -1167,8 +1208,8 @@ def ring_view():
             close()
         elif not closing:
             leaving = True
-            # xmonad hides this window with the workspace it is on ("unmap");
-            # still here if that one stays in view on another monitor
+            # xmonad takes this window along (_XM_LEAVE); not if that workspace
+            # is in view already, on another monitor
             subprocess.run(["xdotool", "set_desktop", str(i)], check=False)
             GLib.timeout_add(300, close)
 

@@ -6,7 +6,7 @@
 -- Every shortcut: hold Alt+/.
 
 import XMonad
-import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, ignoringWSs, moveTo, shiftTo, toggleWS')
+import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, doTo, ignoringWSs, shiftTo)
 import XMonad.Hooks.EwmhDesktops (addEwmhWorkspaceSort, ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (avoidStruts, checkDock, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog, isFullscreen, isInProperty)
@@ -22,7 +22,7 @@ import XMonad.Util.EZConfig (mkNamedKeymap)
 import XMonad.Util.Hacks (trayerAboveXmobarEventHook, trayerPaddingXmobarEventHook)
 import XMonad.Util.NamedActions
 import XMonad.Util.NamedScratchpad
-import XMonad.Util.WorkspaceCompare (filterOutWs)
+import XMonad.Util.WorkspaceCompare (filterOutWs, getSortByIndex)
 import XMonad.Util.SpawnOnce (spawnOnce)
 
 import qualified XMonad.StackSet as W
@@ -142,11 +142,11 @@ myKeys c = keymap
 
       ^++^ section "Workspaces"
           -- all of them, in small: two taps of Super (sheetLines, superTap)
-        [ ("M-C-<Up>",      addName "Back to the last one"          (toggleWS' [scratchpadWorkspaceTag]))
-        , ("M-C-<Left>",    addName "Previous / next workspace"     (moveTo Prev real))
-        , ("M-C-<Right>",   addName "Previous / next workspace"     (moveTo Next real))
-        , ("M-C-S-<Left>",  addName "Same, taking the window"      (shiftTo Prev real >> moveTo Prev real))
-        , ("M-C-S-<Right>", addName "Same, taking the window"      (shiftTo Next real >> moveTo Next real))
+        [ ("M-C-<Up>",      addName "Back to the last one"          backToLast)
+        , ("M-C-<Left>",    addName "Previous / next workspace"     (goTo Prev))
+        , ("M-C-<Right>",   addName "Previous / next workspace"     (goTo Next))
+        , ("M-C-S-<Left>",  addName "Same, taking the window"      (shiftTo Prev real >> goTo Prev))
+        , ("M-C-S-<Right>", addName "Same, taking the window"      (shiftTo Next real >> goTo Next))
         ]
 
       ^++^ section "Monitors"
@@ -176,6 +176,8 @@ myKeys c = keymap
     -- 1..9, not "NSP": the drop-down terminal hides there once Alt+` puts it
     -- away, and stepping onto it showed the terminal tiled (Shift: lost a window)
     real = ignoringWSs [scratchpadWorkspaceTag] :: WSType
+    goTo way = doTo way real getSortByIndex switchTo
+    backToLast = gets (filter (/= scratchpadWorkspaceTag) . map W.tag . W.hidden . windowset) >>= mapM_ switchTo . take 1
     onScreen i f = screenWorkspace (S i) >>= flip whenJust (windows . f)
 
 -- The help window: Alt+/ opens it, Alt+/ again closes it (Ctrl+Shift+/
@@ -273,6 +275,34 @@ keepOverview CrossingEvent { ev_window = w, ev_event_type = t } | t == enterNoti
     Just f | f /= w -> All . not <$> runQuery (resource =? "xm-overview") f
     _               -> pure (All True)
 keepOverview _ = pure (All True)
+
+-- To a workspace that isn't in view. The overview of all of them, open, comes
+-- along, over the windows there, and fades out (_XM_LEAVE): hidden with the
+-- workspace it is on, it was gone in one frame.
+switchTo :: WorkspaceId -> X ()
+switchTo to = do
+  ws <- gets windowset
+  ring <- filterM (runQuery (resource =? "xm-overview")) (W.index ws)
+  case ring of
+    w : _ | to `elem` map W.tag (W.hidden ws) -> do
+      withDisplay $ \d -> do
+        leave <- getAtom "_XM_LEAVE"
+        io $ changeProperty32 d w leave cARDINAL propModeReplace [1]
+      windows (W.focusWindow w . W.greedyView to . W.shiftWin to w)
+    _ -> windows (W.greedyView to)
+
+-- The same for a workspace asked for from outside (a click on the bar, the
+-- overview's own Enter): before ewmh, which only switches. No overview: ewmh.
+overviewAlong :: XConfig l -> XConfig l
+overviewAlong c = c { handleEventHook = \e -> do
+    request <- getAtom "_NET_CURRENT_DESKTOP"
+    ws <- gets windowset
+    case e of
+      ClientMessageEvent { ev_message_type = t, ev_data = n : _ }
+        | t == request, to : _ <- drop (fromIntegral n) myWorkspaces, to `elem` map W.tag (W.hidden ws) -> do
+            ring <- filterM (runQuery (resource =? "xm-overview")) (W.index ws)
+            if null ring then handleEventHook c e else switchTo to >> pure (All False)
+      _ -> handleEventHook c e }
 
 -- Flameshot takes the keyboard itself, past xmonad (override-redirect). As it
 -- closes X gives the focus to the root, and the keys went to whatever lay
@@ -945,7 +975,7 @@ markFirst :: XConfig l -> XConfig l
 markFirst c = c { manageHook = markLoading <> manageHook c <> underPopUps }
 
 -- The whole config; also loaded by tests/haskell/KeyDump.hs.
-myConfig = markFirst . zoomJumps . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink
+myConfig = markFirst . zoomJumps . overviewAlong . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink
      . addEwmhWorkspaceSort (pure (filterOutWs [scratchpadWorkspaceTag])) . ewmh
      . docks          -- keeps windows off the bar and tray
      . withSB mySB

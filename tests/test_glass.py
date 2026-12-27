@@ -21,11 +21,16 @@ class GlassWindow(ThroughPicom):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(self.no_crash)
         self.sb.stub("sudo", FAKE_FEED)
         wait_for(lambda: any(b"xm-loading" in c for c in self.running()), what="xm-loading")
         time.sleep(0.3)   # it has its place on the screen's events
         self.window(cls="Backdrop", colour="808080")
         wait_for(lambda: not self.find("xm-sign"), 4, what="the backdrop's logo to finish")
+
+    def no_crash(self):
+        """A crash closes it too: xmonad's log has what it printed."""
+        self.assertNotIn("Traceback", (self.sb.root / "xmonad.log").read_text())
 
     def running(self):
         for pid in self.sb.left_running():
@@ -133,6 +138,52 @@ class Workspaces(GlassWindow):
 
     def test_once(self):
         self.once("xm-overview", "Super_L", "Escape", "Return", "Super_L")
+
+
+class LeavingTheWorkspace(GlassWindow):
+    """Both views of Super fade out over the workspace you go to: they were
+    gone in one frame."""
+
+    def setUp(self):
+        super().setUp()
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.other = self.window(cls="Other", colour="e0e0e0")
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        time.sleep(0.8)
+
+    def fades(self, keys, corner):
+        start = self.x.pixel(*corner[:2])[0]
+        seen = self.brightness(lambda: self.press(keys), corner, 1.0)
+        self.assertEqual(self.x.current_ws(), 1)
+        self.assertOnce(seen, start, 0xe0, f"{keys}: the other workspace")
+        self.assertLess(max(b - a for a, b in zip(seen, seen[1:])), (0xe0 - start) * 0.75, f"a jump: {seen}")
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == self.other.id, 2, what="the focus there")
+
+    def test_the_windows(self):
+        self.press("Super_L")
+        wait_for(lambda: self.find("xm-spread"), 5, what="the windows' view")
+        time.sleep(0.8)
+        self.fades("ctrl+alt+Right", (100, 500, 104, 504))   # beside the one window
+        self.closed("xm-spread")
+
+    def test_the_workspaces(self):
+        for keys in ("ctrl+alt+Right", "Return"):
+            with self.subTest(keys=keys):
+                self.x._run("xdotool", "key", "Super_L", "sleep", "0.1", "key", "Super_L")
+                w = int(wait_for(lambda: self.find("xm-overview"), 5, what="the workspaces")[0])
+                wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 4, what="it to have faded in")
+                time.sleep(0.3)
+                if keys == "Return":
+                    self.press("Right")
+                    time.sleep(0.3)
+                i = self.x.info(w)
+                self.fades(keys, (i["x"] + 8, i["y"] + 8, i["x"] + 12, i["y"] + 12))
+                self.closed("xm-overview")
+                self.x.key("ctrl+alt+Left")
+                wait_for(lambda: self.x.current_ws() == 0, what="back")
+                time.sleep(0.8)
 
 
 class Every(unittest.TestCase):

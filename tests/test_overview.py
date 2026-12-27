@@ -205,6 +205,14 @@ class Opened(XmonadCase):
     real = ("xm-overview", "xm-loading")
     TAPS = ("Super_L",)
 
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.no_crash)
+
+    def no_crash(self):
+        """A crash closes it too: xmonad's log has what it printed."""
+        self.assertNotIn("Traceback", (self.sb.root / "xmonad.log").read_text())
+
     def find(self):
         return self.x._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-overview$").stdout.split()
 
@@ -394,12 +402,36 @@ class Windows(Opened):
         self.closed()
         self.focused(self.green)
 
-    def test_another_workspace_closes_it_at_once(self):
+    def test_another_workspace_closes_it(self):
         self.open()
         self.x.key("ctrl+alt+Right")
         wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
         self.closed()
         self.assertEqual(self.boxes(), {})
+
+    def test_the_mouse_takes_no_focus_on_another_workspace(self):
+        """It lies over one window there, the focus belongs to the other."""
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        under = self.window(cls="Under", colour="ffff00")
+        other = self.window(cls="Other", colour="00ffff")
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        i = under.info()
+        self.open()
+        self.x._run("xdotool", "mousemove", str(i["x"] + i["width"] // 2), str(i["y"] + i["height"] // 2))
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.closed()
+        time.sleep(0.4)
+        self.focused(other)
+
+    def test_super_as_it_fades_shows_the_new_workspace(self):
+        self.open()
+        self.x._run("xdotool", "key", "ctrl+alt+Right", "sleep", "0.05", "key", "ctrl+alt+Left", "key", "Super_L")
+        time.sleep(1.0)
+        self.assertEqual(len(self.spread()), 1)
+        self.assertEqual(self.x.current_ws(), 0)
 
     def test_windows_behind_a_full_one_have_their_picture(self):
         """Full layout: X has none of the two behind, the watcher does. The one
