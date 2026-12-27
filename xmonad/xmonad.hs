@@ -694,10 +694,30 @@ newtype BarHidden = BarHidden (Maybe Bool)
 instance ExtensionClass BarHidden where
   initialValue = BarHidden Nothing
 
+-- Super's windows (xm-overview) have the bar in view on every workspace: they
+-- say when they are open and when they go back.
+newtype SpreadOpen = SpreadOpen Bool
+instance ExtensionClass SpreadOpen where
+  initialValue = SpreadOpen False
+
+spreadOpen :: X Bool
+spreadOpen = do
+  SpreadOpen said <- XS.get
+  owner <- withDisplay $ \d -> getAtom "_XM_SPREAD" >>= io . xGetSelectionOwner d   -- none: it crashed
+  pure (said && owner /= none)
+
+spreadBar :: Event -> X All
+spreadBar ClientMessageEvent { ev_message_type = t, ev_data = open : _ } = do
+  spread <- getAtom "_XM_SPREAD"
+  when (t == spread) $ XS.put (SpreadOpen (open == 1)) >> fullscreenBar
+  pure (All True)
+spreadBar _ = pure (All True)
+
 fullscreenBar :: X ()
 fullscreenBar = do
   ws <- gets windowset
-  let full = any (fillsScreen ws) (W.index ws)   -- windows on this workspace
+  overview <- spreadOpen
+  let full = any (fillsScreen ws) (W.index ws) && not overview   -- windows on this workspace
   BarHidden hidden <- XS.get
   when (hidden /= Just full) $ do
     XS.put (BarHidden (Just full))
@@ -1002,7 +1022,7 @@ myConfig = markFirst . zoomJumps . overviewAlong . noDesktopRequests . ewmhFulls
          , focusedBorderColor = cFocus
          , layoutHook         = myLayout
          , manageHook         = myManageHook <> manageHook def
-         , handleEventHook    = closingSlot <> superTap <> keepOverFullscreen <> keepOverview <> focusBack <> logout <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
+         , handleEventHook    = closingSlot <> superTap <> spreadBar <> keepOverFullscreen <> keepOverview <> focusBack <> logout <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
          , startupHook        = myStartupHook >> firstLogin
          , logHook            = overFullscreen <> fullscreenBar
          }

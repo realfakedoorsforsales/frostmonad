@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.19.1 — 2026-12-27
+
+- With Super's windows open the bar is in view on every workspace. A fullscreen window hides
+  it on its own: there it was missing, and on the way to or from it it came and went late,
+  with the window behind flashing in its place.
+
 ## 1.19.0 — 2026-12-27
 
 - Changing workspace with Super's windows open keeps them open, as on Ubuntu: the windows of

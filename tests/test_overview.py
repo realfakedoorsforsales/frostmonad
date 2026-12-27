@@ -244,14 +244,8 @@ class Opened(XmonadCase):
         return True
 
 
-class Windows(Opened):
-    """One tap: this workspace's windows beside each other."""
-
-    def setUp(self):
-        super().setUp()
-        self.red = self.window(cls="Red", colour="aa3333")
-        self.green = self.window(cls="Green", colour="33aa33")
-        self.blue = self.window(cls="Blue", colour="3333aa")   # the main one; the focus is on it
+class View(Opened):
+    """What the tests of the windows' view share."""
 
     def spread(self):
         return self.x._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-spread$").stdout.split()
@@ -298,6 +292,16 @@ class Windows(Opened):
 
     def focused(self, window):
         wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == window.id, 2, what="the focus on it")
+
+
+class Windows(View):
+    """One tap: this workspace's windows beside each other."""
+
+    def setUp(self):
+        super().setUp()
+        self.red = self.window(cls="Red", colour="aa3333")
+        self.green = self.window(cls="Green", colour="33aa33")
+        self.blue = self.window(cls="Blue", colour="3333aa")   # the main one; the focus is on it
 
     def test_all_shrink_beside_each_other(self):
         """In the order they stood, by one scale, the focused one picked, none
@@ -465,13 +469,12 @@ class Windows(Opened):
                 key = threading.Thread(target=self.x.key, args=(keys,))   # it starts before key() is back
                 key.start()
                 self.addCleanup(key.join)
-                at, end = [], time.monotonic() + 0.8
+                lines, end = [], time.monotonic() + 0.8
                 while time.monotonic() < end:
-                    line = ImageGrab.grab(bbox=(0, SCREEN[1] // 2, SCREEN[0], SCREEN[1] // 2 + 1),
-                                          xdisplay=self.x.display).convert("RGB")
-                    row = [line.getpixel((x, 0)) for x in range(0, SCREEN[0], 4)]
-                    if RED in row:   # the last one out; its right edge: the left one is off the screen first
-                        at.append(max(i for i, c in enumerate(row) if c == RED))
+                    lines.append(ImageGrab.grab(bbox=(0, SCREEN[1] // 2, SCREEN[0], SCREEN[1] // 2 + 1),
+                                                xdisplay=self.x.display))
+                # the last one out; its right edge: the left one is off the screen first
+                at = [box[RED][2] for box in map(self.boxes, (line.convert("RGB") for line in lines)) if RED in box]
                 self.assertGreater(len(set(at)), 2, f"no motion seen: {at}")
                 self.assertEqual([(a, b) for a, b in zip(at, at[1:]) if (b - a) * way < 0], [], at)
 
@@ -508,15 +511,6 @@ class Windows(Opened):
         self.x.key("Escape")
         self.closed()
         self.focused(self.blue)
-
-    def test_a_bar_that_hides_there(self):
-        """Fullscreen video: its place is covered too, a moment later."""
-        bar, b = self.bar_on_a_bright_wallpaper()
-        self.open()
-        self.x.key("ctrl+alt+Right")
-        bar.hide()
-        time.sleep(1)
-        self.assertLess(max(self.x.pixel(500, b["y"] + 12)), 80)
 
     def test_the_mouse_takes_no_focus_on_another_workspace(self):
         """It lies over one window there, the focus belongs to the other."""
@@ -606,7 +600,7 @@ class Windows(Opened):
                 time.sleep(0.3)
                 self.assertEqual(self.find(), [str(w)])
                 self.x.key("Escape")
-                super().closed()
+                Opened.closed(self)
 
     def test_two_quick_taps_show_only_the_workspaces(self):
         """Also at the end of the time for it: nothing of the windows' view."""
@@ -620,7 +614,7 @@ class Windows(Opened):
                 self.opened()
                 self.assertEqual(self.spread(), [])
                 self.x.key("Escape")
-                super().closed()
+                Opened.closed(self)
                 time.sleep(0.3)
 
     def test_taps_as_it_goes(self):
@@ -651,6 +645,102 @@ class Windows(Opened):
         self.assertEqual(len(self.spread()), 1)
         self.x.key("Escape")   # the keys are its own again
         self.closed()
+
+
+class BarInView(View):
+    """A fullscreen window on one workspace hides the bar there, not on the
+    next. With Super's windows open it is there on both: it came and went a
+    moment late, and the window behind flashed in its place."""
+    real = ("xm-overview", "xm-loading", "xm-bar")
+    BAR = (0xFF, 0, 0xFF)
+
+    def setUp(self):
+        super().setUp()
+        self.bar = Window(self.x, window_type="dock", cls="xmobar", size=f"{SCREEN[0] - 12}x24", colour="ff00ff",
+                          paint_delay=0, strut_bottom=30)
+        self.addCleanup(self.bar.close)
+        wait_for(self.bar.mapped, what="the bar")
+        self.x._run("xdotool", "windowmove", str(self.bar.id), "6", str(SCREEN[1] - 30))   # as yours
+        self.at = 300, SCREEN[1] - 18
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.green = self.window(cls="Green", colour="33aa33")
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        self.red = self.window(cls="Red", colour="aa3333")
+        self.blue = self.window(cls="Blue", colour="3333aa")
+        self.blue.fullscreen()
+        wait_for(lambda: not self.bar.mapped(), what="the bar to hide")
+        time.sleep(0.4)
+
+    def strip(self, *keys, secs=1.2):
+        """The colours in the bar's place, one after the other, from the key on."""
+        key = threading.Thread(target=self.x.key, args=keys)
+        x, y = self.at
+        seen, end = [], time.monotonic() + secs
+        key.start()
+        while time.monotonic() < end:
+            c = ImageGrab.grab(bbox=(x, y, x + 1, y + 1), xdisplay=self.x.display).convert("RGB").getpixel((0, 0))
+            if not seen or seen[-1] != c:
+                seen.append(c)
+        key.join()
+        return seen
+
+    def test_it_comes_with_the_view_stays_and_goes_with_it(self):
+        self.assertEqual(self.x.pixel(*self.at), BLUE)
+        seen = self.strip("Super_L")
+        self.assertEqual((seen[0], seen[-1]), (BLUE, self.BAR), seen)
+        self.assertEqual(self.boxes().keys(), {RED, BLUE})
+        for keys in ("ctrl+alt+Right", "ctrl+alt+Left", "ctrl+alt+Right", "ctrl+alt+Left"):
+            self.assertEqual(self.strip(keys), [self.BAR], f"{keys}: it blinked")
+        self.assertEqual(self.x.current_ws(), 0)
+        seen = self.strip("Escape")
+        self.assertEqual((seen[0], seen[-1]), (self.BAR, BLUE), seen)
+        self.closed()
+        wait_for(lambda: not self.bar.mapped(), 2, what="the bar hidden again for the fullscreen window")
+
+    def test_it_stays_where_nothing_is_fullscreen(self):
+        """Closed there, it was never away; opened there, the same."""
+        self.strip("Super_L")
+        self.strip("ctrl+alt+Right")
+        self.assertEqual(self.strip("Escape"), [self.BAR])
+        self.closed()
+        self.assertTrue(self.bar.mapped())
+        self.assertEqual(self.strip("Super_L"), [self.BAR])
+        self.assertEqual(self.strip("ctrl+alt+Left"), [self.BAR])
+        self.x.key("Escape")
+        self.closed()
+        wait_for(lambda: not self.bar.mapped(), 2, what="the bar hidden for the fullscreen window")
+
+    def test_the_mouse_reaches_it(self):
+        """Also over a fullscreen window, there from the start or come to."""
+        def under():
+            self.x._run("xdotool", "mousemove", *map(str, self.at))
+            return int(re.search(r"WINDOW=(\d+)", self.x._run("xdotool", "getmouselocation", "--shell").stdout)[1])
+        self.strip("Super_L")
+        self.assertEqual(under(), self.bar.id)
+        self.x.key("Escape")
+        self.closed()
+        wait_for(lambda: not self.bar.mapped(), 2, what="the bar hidden for the fullscreen window")
+        self.assertEqual(under(), self.blue.id)
+        self.x.key("ctrl+alt+Right")
+        wait_for(self.bar.mapped, 2, what="the bar on workspace 2")
+        self.strip("Super_L")
+        self.assertEqual(under(), self.bar.id)
+        self.strip("ctrl+alt+Left")
+        self.assertEqual(under(), self.bar.id)
+
+    def test_after_a_crash_the_bar_hides_again(self):
+        """Its last word was "open": that counts only while it runs."""
+        self.strip("Super_L")
+        self.x._run("xdotool", "search", "--classname", "^xm-spread$", "windowkill")
+        self.closed()
+        self.x.key("alt+Tab", "alt+Tab")
+        wait_for(lambda: not self.bar.mapped(), 3, what="the bar hidden again")
+
+    def no_crash(self):
+        if "crash" not in self._testMethodName:
+            super().no_crash()
 
 
 class Overview(Opened):
