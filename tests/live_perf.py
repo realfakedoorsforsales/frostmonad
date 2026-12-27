@@ -20,6 +20,8 @@ RUNNING_BAR_BUDGET = 0.08  # xmobar and the scripts it runs, as they run now
 EVENTS_BUDGET = 0.01       # xm-events with its listeners and xm-xwatch
 NET_PANEL_BUDGET = 0.06    # the open net panel with its root half (nethogs, ss, resolvectl): 3.9% quiet,
 #                            5.1-5.7% with a busy browser (ss reruns as sockets change); 7.6% when ss ran every 2 s
+#                            Power profile "quiet" on battery: 7.1-10.9% (CPU at ~0.8 GHz), "balanced" on the charger 3.1%
+SLOW_PROFILES = ("quiet", "low-power")   # what laptops call it, by their maker
 FEED = "/usr/local/sbin/xm-netwatch-feed"
 
 
@@ -219,6 +221,12 @@ class NetPanel(unittest.TestCase):
                          "nethogs left running")
 
     def test_open_panel_cost(self):
+        # a slowed CPU spends a bigger share of a core on the same work
+        file = Path("/sys/firmware/acpi/platform_profile")
+        profile = file.read_text().strip() if file.exists() else ""
+        if profile in SLOW_PROFILES:
+            self.skipTest(f'the power profile is "{profile}", which slows the CPU: '
+                          "plug in or choose another, and run again")
         # one already open (another workspace too): this start would close it
         # and quit, and the second would open one nobody closes
         self.assertEqual(subprocess.run(["pgrep", "-fx", r"\S*python3 \S*xm-netwatch( --key)?"],

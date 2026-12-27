@@ -481,7 +481,7 @@ fewer than two empty workspaces, one wallpaper).
 | Claude pop-ups stay | two test pop-ups: another app's closes after 2 s, Claude's stays (then both close) |
 | keyboard layout (Super+Space) | with your real gb/by/ru (Xvfb has one layout): a tap flips between the two latest, Super held walks further back; XKB's own toggle is off; your layout is put back |
 | help window, net panel | Alt+/, then Alt+Ctrl+/: a tap opens each, on screen, in the theme's purples, on glass (the wallpaper blurred behind, not black), fading in with no empty bordered frame (also brought back from another workspace); it stays after letting go; the next tap fades it out |
-| net panel's root half (`live_perf.py`) | runs through sudo without a password, streams nethogs, ss (with programs: root) and a lookup of example.com from resolvectl monitor, stops on TERM with nethogs; the open panel under 6% of a core |
+| net panel's root half (`live_perf.py`) | runs through sudo without a password, streams nethogs, ss (with programs: root) and a lookup of example.com from resolvectl monitor, stops on TERM with nethogs; the open panel under 6% of a core (skipped in the power profile "quiet" or "low-power": the slowed CPU spends a bigger share on the same work) |
 | Terminator colours | a Terminator for a few seconds: the light #f7f5fb background, the palette's red and green |
 | btop | btop from the bar's command: no empty terminal left as its frost goes |
 | Alt+Tab over fullscreen video | a magenta window comes over a fullscreen dark-green one and goes again, with no flash of frost |
