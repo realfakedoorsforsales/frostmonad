@@ -509,8 +509,24 @@ class Windows(Opened):
         self.assertLess(self.boxes()[BLUE][2], self.boxes()[GREEN][0])
         self.assertGreater(self.boxes()[BLUE][1], 50, "back in its place")
         self.x._run("xdotool", "key", "Escape", "sleep", "0.05", "key", "Super_L", "sleep", "0.1", "key", "Super_L")
+        # they go as the second tap comes, not once the workspaces have the focus: those are
+        # there, still see-through, at most a moment before the windows are gone
+        wait_for(self.find, 5, 0.01, what="the workspaces")
+        time.sleep(0.12)
+        self.assertEqual(self.spread(), [], "both at once")
         self.opened()
-        self.assertEqual(self.spread(), [])
+
+    def test_back_again_though_xmonad_moves_the_focus_late(self):
+        """Escape has xmonad give a window the focus; busy, it did so only
+        after a tap had brought them back, and they went again."""
+        self.open()
+        self.x._run("xdotool", "key", "Escape", "sleep", "0.05", "key", "Super_L")
+        time.sleep(0.15)
+        self.x._run("xprop", "-id", str(self.blue.id), "-f", "_XM_JUMP_GO", "32c", "-set", "_XM_JUMP_GO", "1")   # late
+        time.sleep(0.8)
+        self.assertEqual(len(self.spread()), 1)
+        self.x.key("Escape")   # the keys are its own again
+        self.closed()
 
 
 class Overview(Opened):

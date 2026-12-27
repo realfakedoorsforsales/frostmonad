@@ -574,6 +574,7 @@ class Spread(X):
         self.done = self.changed = False
         self.t, self.start, self.goal, self.since = 0, 0, 0, 0   # 0: in their places, 1: beside each other
         self.lost = self.leaving = None   # since when: the focus went; the workspace changed
+        self.back_at = 0                  # a tap brought them back as they went
         self.handed = False               # the mouse and the keys are the new workspace's
 
     def run(self):
@@ -758,11 +759,15 @@ class Spread(X):
     def loop(self):
         due = time.monotonic()
         while not self.done:
+            self.catch_up()
             now = time.monotonic()
             moving = self.leaving or self.t != self.goal
             if self.lost and now >= self.lost + LOST:
                 self.lost = None
-                if self.goal and not self.leaving:
+                active = self.numbers(self.root, self.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW)
+                if self.goal and now < self.back_at + 0.5 and active == [self.focused]:
+                    x11.XSetInputFocus(self.dpy, self.win, 1, 0)   # xmonad only now did what back_to asked
+                elif self.goal and not self.leaving:
                     self.back_to(None)
             elif (moving or self.changed) and now >= due:
                 due = now + (1 / 60 if moving else 1 / 30)
@@ -772,6 +777,15 @@ class Spread(X):
                 ev = self.event(max(0, until - now) if until < math.inf else None)
                 if ev:
                     self.handle(ev)
+
+    def catch_up(self):
+        """What has come by now, before the next picture: on a busy machine one
+        takes longer than its turn, and a tap was read only once all was over."""
+        for _ in range(100):   # windows that draw without end don't hold it up
+            ev = self.event(0)
+            if not ev:
+                break
+            self.handle(ev)
 
     def leave(self):
         """Another workspace: they stay as they are and fade out over it."""
@@ -810,7 +824,9 @@ class Spread(X):
         w, h = self.room[2:]
         xrender.XRenderComposite(self.dpy, OP_SRC, self.canvas, 0, self.window, 0, 0, 0, 0, 0, 0, w, h)
         x11.XSync(self.dpy, 0)   # not ahead of the graphics card
-        self.done = self.goal == self.t == 0
+        if self.goal == self.t == 0:
+            self.catch_up()
+            self.done = self.goal == 0   # not if a tap called them back at the last moment
 
     def places(self):
         """Where the windows are by now: the picked one may have come out from
@@ -874,8 +890,11 @@ class Spread(X):
         elif ev.type == PROPERTY_NOTIFY and ev.property.window == self.root:
             if ev.property.atom == self.atom("_NET_CURRENT_DESKTOP") and self.workspace() != self.space:
                 self.leave()
+            elif ev.property.atom == self.atom("_XM_OVERVIEW") and self.view() == 2 and not going:
+                self.back_to(self.window_of(self.focused))   # a tap brought them back, the next is for the ring
         elif ev.type == PROPERTY_NOTIFY and ev.property.window == self.win and ev.property.atom == self.toggle:
             if going:        # Super as they go back: here again
+                self.back_at = time.monotonic()
                 self.move(1)
             else:
                 self.back_to(self.window_of(self.focused))

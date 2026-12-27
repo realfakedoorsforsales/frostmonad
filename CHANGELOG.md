@@ -11,6 +11,8 @@ recorded in `.claude/reviews/`: the next review starts from there.
 - Changing workspace with one of Super's views open no longer jumps: the view fades out over
   the workspace you go to (it was gone in one frame). By the keys, the swipe, a click on the
   bar or Enter in the view of all workspaces.
+- Super as the windows go back always brings them back, also on a busy machine; two quick taps
+  then send them away at once instead of leaving them under the workspaces for 0.3 s.
 
 ## 1.18.0 — 2026-12-27
 
