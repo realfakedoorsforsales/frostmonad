@@ -26,8 +26,9 @@ bluetoothctl() {
 # The bar runs these every 5 s: bash parses bluetoothctl's answers itself
 # (grep, sed, head and cut each started a program).
 powered() { [[ $(bluetoothctl show 2>/dev/null) == *"Powered: yes"* ]]; }
-# headset battery after the icon, in a fixed slot (" 100%"; blank without one)
-battery_slot() { if [[ -n ${1:-} ]]; then printf ' %3s%%' "$1"; else printf '%5s' ''; fi; }
+# headset battery after the icon, always as wide as " 100%"; without one nothing:
+# a slot kept for it was a hole in the bar with a headset that never tells
+battery() { [[ -z ${1:-} ]] || printf ' %3s%%' "$1"; }
 
 # "Device AA:BB:.. Name with spaces" -> "AA:BB:..<TAB>Name with spaces"
 devices() {
@@ -65,7 +66,7 @@ warn_low() { # mac percent
 }
 
 render() {
-  if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>$(battery_slot)"; return; fi
+  if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>"; return; fi
   # icon only (the bar is full): the connected icon says a device is on;
   # its name shows in the pop-up when it connects and in the click menu
   local mac='' batt=''
@@ -75,10 +76,10 @@ render() {
     [[ $(bluetoothctl info "$mac" 2>/dev/null) =~ Battery\ Percentage:[^\(]*\(([0-9]+)\) ]] &&
       batt=${BASH_REMATCH[1]}
     if [[ -n $batt ]]; then warn_low "$mac" "$batt" >/dev/null; fi
-    echo "<fn=1><fc=$colour>$g_conn</fc></fn>$(battery_slot "$batt")"
+    echo "<fn=1><fc=$colour>$g_conn</fc></fn>$(battery "$batt")"
   else
     rm -f "$low"
-    echo "<fn=1><fc=$colour>$g_on</fc></fn>$(battery_slot)"
+    echo "<fn=1><fc=$colour>$g_on</fc></fn>"
   fi
 }
 

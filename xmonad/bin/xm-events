@@ -3,6 +3,8 @@
 # keys (another app, a headset, the firmware, plugging the charger...).
 #   volume / mute,      pactl subscribe     (event stream; also puts volume and
 #   microphone mute                          mic on the bar, xm-volume refresh)
+#   volume on a         BlueZ's D-Bus signals (its own buttons or wheel: PipeWire
+#   Bluetooth headset                        tells pactl nothing of those)
 #   Wi-Fi               nmcli monitor       (event stream; also keeps the bar's
 #                                            Wi-Fi cache current)
 #   Bluetooth devices   BlueZ's D-Bus signals (event stream; also keeps the
@@ -53,10 +55,20 @@ settled() { ((SECONDS >= SETTLE)); }   # SECONDS: since this script started
 # "muted" or "on": the microphone, as its pop-up tells it
 mic_state() { [[ $(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null) == *MUTED* ]] && echo muted || echo on; }
 
+# True if the volume isn't what it was the last time this was asked. Kept in a
+# file: two listeners ask (pactl's, BlueZ's), and one change is one pop-up.
+volume_file=$run/xm-events.volume
+volume_changed() {
+  local cur last=''
+  cur=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || return 1
+  read -r last 2>/dev/null <"$volume_file"
+  [[ $cur != "$last" ]] && echo "$cur" >"$volume_file"
+}
+
 watch_volume() {
-  local last cur mic_last mic
+  local mic_last mic
   while true; do
-    last=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)
+    volume_changed   # as it is now: no pop-up for that
     mic_last=$(mic_state)
     xm-volume refresh   # the bar reads volume and mic from this cache
     while read -r line; do
@@ -70,10 +82,7 @@ watch_volume() {
         fi
       fi
       [[ $line == *"on source "* ]] && continue
-      cur=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || continue
-      [[ $cur == "$last" ]] && continue
-      last=$cur
-      settled && xm-volume notify
+      volume_changed && settled && xm-volume notify
     done < <(pactl subscribe 2>/dev/null)
     sleep 2   # PipeWire restarted: subscribe again
   done
@@ -141,7 +150,20 @@ bt_check() {
   bt_last=$bt
   xm-bt refresh   # the bar reads Bluetooth from this cache
 }
-bt_signal() { # a device connecting or leaving; bluetoothd (re)started
+# The volume changed on the headset itself. BlueZ tells PipeWire at the same
+# moment as us, so the new volume may be a few ms away: asked for up to 0.3 s.
+bt_volume() {
+  local _
+  for _ in 1 2 3 4 5 6; do
+    if volume_changed; then
+      if settled; then xm-volume notify; else xm-volume refresh; fi
+      return
+    fi
+    sleep 0.05
+  done
+}
+bt_signal() { # a headset's volume; a device connecting or leaving; bluetoothd (re)started
+  [[ $1 == *MediaTransport1*"'Volume'"* ]] && bt_volume
   [[ $1 == *"'Connected'"* || $1 == *InterfacesRemoved* || $1 == *"is owned by"* ]] && bt_check
   return 0
 }

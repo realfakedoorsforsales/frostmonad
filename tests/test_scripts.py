@@ -412,7 +412,8 @@ DUNSTCTL = LOG_STUB + 'case "$1" in get-pause-level) echo "${XM_PAUSE:-0}" ;; co
 
 class FixedWidth(ScriptCase):
     """Bar fields keep their width whatever they show: nothing to their left
-    shifts (the IP, the Wi-Fi name and the headset battery used to)."""
+    shifts (the IP, the Wi-Fi name and the headset battery used to). Bluetooth
+    is only its icon until a headset tells its battery."""
     real = ("xm-ip", "xm-wifi", "xm-bt", "xm-volume", "xm-dnd")
 
     def widths(self, cmd, states):
@@ -455,12 +456,17 @@ class FixedWidth(ScriptCase):
         self.sb.stub("bluetoothctl", BLUETOOTHCTL)
         out = self.widths(("xm-bt", "bar"), {
             "headset with battery": {"XM_BT_DEV": "1", "XM_BT_BATT": "85"},
+            "headset at 5%": {"XM_BT_DEV": "1", "XM_BT_BATT": "5"},
             "headset at 100%": {"XM_BT_DEV": "1", "XM_BT_BATT": "100"},
+        })
+        self.assertIn("85%", out["headset with battery"])
+        icon = self.widths(("xm-bt", "bar"), {
             "device without battery": {"XM_BT_DEV": "1"},
             "nothing connected": {},
             "off": {"XM_BT_POWER": "no"},
         })
-        self.assertIn("85%", out["headset with battery"])
+        for state, shown in icon.items():   # no room kept for a battery nobody tells
+            self.assertEqual(len(shown.rstrip("\n")), 1, (state, shown))
 
     def test_volume_and_microphone(self):
         self.sb.stub("wpctl", WPCTL)

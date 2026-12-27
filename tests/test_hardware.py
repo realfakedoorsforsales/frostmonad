@@ -747,6 +747,8 @@ exit 0
 """
 BT_SIGNAL = ("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF: org.freedesktop.DBus.Properties.PropertiesChanged "
              "('org.bluez.Device1', {'Connected': <%s>}, @as [])")
+BT_VOLUME = ("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/sep5/fd0: org.freedesktop.DBus.Properties.PropertiesChanged "
+             "('org.bluez.MediaTransport1', {'Volume': <uint16 %d>}, @as [])")
 
 
 class Events(Case):
@@ -1029,6 +1031,32 @@ class Events(Case):
             f.write("Event 'change' on sink #51\n")
         self.wait_call("xm-volume notify")
         self.assertEqual(self.calls_with("micnotify"), [])
+
+    def test_volume_changed_on_a_bluetooth_headset(self):
+        """Its own buttons: PipeWire tells pactl nothing, so there was no
+        pop-up and the bar kept the old volume. BlueZ says so, at the same
+        moment to PipeWire: the new volume can be a little late."""
+        self.start()
+        self.sb.clear_calls()
+        self.signal("bluez", BT_VOLUME % 70)
+        time.sleep(0.1)
+        self.file("sink", "Volume: 0.55")
+        self.wait_call("xm-volume notify")
+        self.assertEqual(self.calls_with("bluetoothctl"), [], "no device came or went")
+        # the speakers going to sleep is an event too: not a second pop-up
+        self.signal("pactl", "Event 'change' on sink #51")
+        time.sleep(0.5)
+        self.assertEqual(len(self.calls_with("xm-volume notify")), 1)
+
+    def test_headset_volume_quiet_while_the_login_settles(self):
+        self.sb.env["XM_EVENTS_SETTLE"] = "30"
+        self.start()
+        self.sb.clear_calls()
+        self.file("sink", "Volume: 0.55")
+        self.signal("bluez", BT_VOLUME % 70)
+        self.wait_call("xm-volume refresh")   # the bar is told
+        time.sleep(0.3)
+        self.assertEqual(self.calls_with("xm-volume notify"), [])
 
     def test_a_stopped_copy_leaves_the_lock_free(self):
         """Its listeners (pactl here) outlived it and kept the lock: a copy

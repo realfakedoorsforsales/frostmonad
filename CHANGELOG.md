@@ -6,6 +6,13 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.19.2 — 2026-12-27
+
+- The volume changed on a Bluetooth headset itself (its buttons or wheel) shows its pop-up,
+  and the bar follows: PipeWire sends no event for it, so `xm-events` listens to BlueZ too.
+- Bluetooth on the bar is as wide as its icon: the room for a headset's battery stood empty
+  with nothing connected, and with a headset that doesn't report it.
+
 ## 1.19.1 — 2026-12-27
 
 - With Super's windows open the bar is in view on every workspace. A fullscreen window hides
