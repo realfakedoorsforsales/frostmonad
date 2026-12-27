@@ -160,7 +160,8 @@ class Tour(Live):
         self.popen("nsxiv", "-b", "-s", "F", "-g", "1240x760", PICTURE, cwd=REPO,   # -b: no line with its path
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2.0)
-        self.tap("Super_L", wait=1.6)                        # all of them, in small
+        self.tap("Super_L", wait=0.1)                        # twice: all of them, in small
+        self.tap("Super_L", wait=1.6)
         self.tap("Left", wait=0.8)
         self.tap("Return", wait=1.2)
         self.tap("Alt_L", "slash", wait=2.8)                 # the help window

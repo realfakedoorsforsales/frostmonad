@@ -2,7 +2,7 @@
 -- Bar: xmobar (~/.config/xmobar/xmobarrc). Helper scripts: ~/.local/bin/xm-*.
 -- In the repo: xmonad/xmonad.hs, xmonad/xmobar/, xmonad/bin/.
 -- Keys: Alt (mod) for windows and system, Super+letter starts programs,
--- Super alone shows all workspaces.
+-- Super alone shows this workspace's windows, twice all workspaces.
 -- Every shortcut: hold Alt+/.
 
 import XMonad
@@ -122,6 +122,9 @@ myKeys c = keymap
         , ("M-S-<Tab>",  addName "Next / previous window" (tabTo W.focusUp))
         , ("M-<Return>", addName "Swap with the main one" (windows W.swapMaster))
         , ("M-t",        addName "Tile a floating window" (withFocused (windows . W.sink)))
+          -- a tap of Super alone: pressing it does nothing yet (Super+letter
+          -- may follow), superTap opens the overview as it comes up
+        , ("<Super_L>",  addName "All of them, side by side"  (pure ()))
         ]
 
       ^++^ section "Layout"
@@ -138,10 +141,8 @@ myKeys c = keymap
         ]
 
       ^++^ section "Workspaces"
-          -- a tap of Super alone: pressing it does nothing yet (Super+letter
-          -- may follow), superTap opens the overview as it comes up
-        [ ("<Super_L>",     addName "All of them, in small"         (pure ()))
-        , ("M-C-<Up>",      addName "Back to the last one"          (toggleWS' [scratchpadWorkspaceTag]))
+          -- all of them, in small: two taps of Super (sheetLines, superTap)
+        [ ("M-C-<Up>",      addName "Back to the last one"          (toggleWS' [scratchpadWorkspaceTag]))
         , ("M-C-<Left>",    addName "Previous / next workspace"     (moveTo Prev real))
         , ("M-C-<Right>",   addName "Previous / next workspace"     (moveTo Next real))
         , ("M-C-S-<Left>",  addName "Same, taking the window"      (shiftTo Prev real >> moveTo Prev real))
@@ -213,28 +214,54 @@ toggleWindow res start = do
           windows (W.focusWindow w . W.shiftWin (W.currentTag ws) w)
 
 -- Super on its own: pressed and let go within tapTime with no other key in
--- between opens the overview of all workspaces (xm-overview), or closes it.
+-- between shows this workspace's windows (xm-overview windows), or closes what
+-- is open; pressed again within twiceTime it shows all workspaces instead, as
+-- Ubuntu's Super goes on to its programs. The first tap starts the windows' view
+-- at once, but that waits twiceTime (TWICE there) before anything shows: the
+-- second press tells it on the root window (_XM_OVERVIEW: 1 the windows, 2 the
+-- workspaces), and it goes unseen. The press, not the tap's end: ~0.1 s less
+-- to wait. A third tap is a first one again.
+-- The windows' view isn't xmonad's to manage: it covers them, and owns
+-- _XM_SPREAD while it runs.
 -- Binding Super_L in myKeys has X send xmonad every key while it is down,
 -- its release too, so Super+letter still works and still isn't a tap.
-newtype SuperDown = SuperDown (Maybe Time)
-instance ExtensionClass SuperDown where
-  initialValue = SuperDown Nothing
+data SuperTaps = SuperTaps { superDown :: Maybe (Time, Bool)   -- since when; soon after a tap?
+                           , lastTap   :: Maybe Time }
+instance ExtensionClass SuperTaps where
+  initialValue = SuperTaps Nothing Nothing
 
-tapTime :: Time
-tapTime = 400   -- ms; held longer you were about to press something
+tapTime, twiceTime :: Time
+tapTime   = 400   -- ms; held longer you were about to press something
+twiceTime = 250   -- from a tap's end to the next press
 
 superTap :: Event -> X All
 superTap KeyEvent { ev_event_type = t, ev_keycode = code, ev_time = now } = do
   sym <- withDisplay $ \d -> io (keycodeToKeysym d code 0)
-  SuperDown since <- XS.get
+  SuperTaps down before <- XS.get
   case () of
-    _ | t == keyPress -> XS.put (SuperDown (if sym == xK_Super_L then Just now else Nothing))
-      | sym == xK_Super_L -> do
-          XS.put (SuperDown Nothing)
-          when (maybe False (\pressed -> now - pressed < tapTime) since) $
-            toggleWindow "xm-overview" (spawn "xm-overview")
+    _ | t == keyPress && sym == xK_Super_L -> do
+          let again = maybe False (\end -> now - end < twiceTime) before
+          XS.put (SuperTaps (Just (now, again)) Nothing)
+          when again (view 2)
+      | t == keyPress -> XS.put (SuperTaps Nothing Nothing)
+      | sym == xK_Super_L -> case down of
+          Just (since, again) | now - since < tapTime -> do
+            XS.put (SuperTaps Nothing (if again then Nothing else Just now))
+            view (if again then 2 else 1)
+            shown <- withDisplay $ \d -> getAtom "_XM_SPREAD" >>= io . xGetSelectionOwner d
+            if again then toggleWindow "xm-overview" (spawn "xm-overview")
+              else if shown /= none then withDisplay $ \d -> do
+                mark <- getAtom "_XM_TOGGLE"
+                io $ changeProperty32 d shown mark cARDINAL propModeReplace [1]
+              else toggleWindow "xm-overview" (spawn "xm-overview windows")
+          _ -> XS.put (SuperTaps Nothing Nothing)
       | otherwise -> pure ()
   pure (All True)
+  where
+    view which = withDisplay $ \d -> do
+      root <- asks theRoot
+      kind <- getAtom "_XM_OVERVIEW"
+      io $ changeProperty32 d root kind cARDINAL propModeReplace [which]
 superTap _ = pure (All True)
 
 -- While the overview is open the mouse passing over another window doesn't
@@ -294,16 +321,18 @@ firstLogin = do
     c <- asks config
     showSheet (afterWelcome ++ "sleep 1; exec xm-keys-hold") (myKeys c)
 
--- The cheat sheet's lines: the keys (showKm), and after the workspace keys
--- the touchpad's three-finger swipe (xm-gestures), which isn't a key: its
--- names are drawn by KEYCAPS in xm-keys-hold. Fingers to the right: back.
+-- The cheat sheet's lines: the keys (showKm), and with the workspace keys
+-- what isn't one key: two taps of Super (superTap) before them, the touchpad's
+-- three-finger swipe (xm-gestures) after them. Their names are drawn by
+-- KEYCAPS in xm-keys-hold. Fingers to the right: back.
 sheetLines :: [((KeyMask, KeySym), NamedAction)] -> [String]
 sheetLines = go . showKm
   where
     go (h : rest)
-      | "Workspaces:" `isSuffixOf` h = let (ws, more) = break heading rest in h : ws ++ swipes ++ more
+      | "Workspaces:" `isSuffixOf` h = let (ws, more) = break heading rest in h : twice : ws ++ swipes ++ more
       | otherwise = h : go rest
     go [] = []
+    twice = "<SuperTwice>  All of them, in small"
     heading = isPrefixOf ">>" . dropWhile (== '\n')
     swipes = [k ++ "  Previous / next, 3 fingers" | k <- ["<SwipeRight>", "<SwipeLeft>"]]
 
@@ -364,7 +393,8 @@ layoutZoomSeconds = "0.4"   -- the zoom and frost (0.2 s) and room for picom's n
 -- focus moves 0.04 s later, when _XM_JUMP_GO is set. On another workspace,
 -- showing the window starts the zoom; already in view, nothing else about it
 -- changes, so its opacity goes to 0.999 (looks the same, not in frost.glsl's
--- band), which does. Alt+A sets the two marks itself (xm-popjump). ewmh moves
+-- band), which does. Alt+A sets the two marks itself (xm-popjump), Super's
+-- windows only the second: they grow back by themselves (xm-overview). ewmh moves
 -- the focus as always to a window still opening (its opacity is the frost),
 -- and does nothing for the one you are in.
 jumpZoom :: Event -> X All
@@ -380,15 +410,17 @@ jumpZoom PropertyEvent { ev_window = w, ev_atom = a, ev_propstate = change } = d
   go <- getAtom "_XM_JUMP_GO"
   here <- gets (W.member w . windowset)
   when (a == go && change == propertyNewValue && here) $ do
-    withDisplay $ \d -> do
+    growing <- withDisplay $ \d -> do
       opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
       mark <- getAtom "_XM_JUMP"
       growing <- io $ getWindowProperty32 d mark w
       when (growing == Just [1]) $
         io $ changeProperty32 d w opacity cARDINAL propModeReplace [4290672328]
+      pure growing
     windows (W.focusWindow w)
+    -- its opacity only if set here: a window still opening has its frost in it
     spawn ("sleep " ++ jumpZoomSeconds ++ "; xprop -id " ++ show w
-           ++ " -remove _NET_WM_WINDOW_OPACITY -remove _XM_JUMP -remove _XM_JUMP_GO 2>/dev/null")
+           ++ (if growing == Just [1] then " -remove _NET_WM_WINDOW_OPACITY" else "") ++ " -remove _XM_JUMP -remove _XM_JUMP_GO 2>/dev/null")
   pure (All True)
   where propertyNewValue = 0
 jumpZoom _ = pure (All True)
@@ -509,8 +541,7 @@ markLoading :: ManageHook
 markLoading = do
   w <- ask
   dock <- checkDock
-  glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch" <||> resource =? "xm-overview"
-           <||> resource =? "xm-nightlight-panel" <||> resource =? "xm-theme-panel"
+  glass <- isGlass
   shown <- liftX (alreadyShown w)
   program <- role =? "btop"
   page <- className =? "com.anthropic.Claude" <&&> not <$> (isDialog <||> skipsTaskbar)
@@ -520,6 +551,10 @@ markLoading = do
   where
     -- its small helper windows have no page to wait for
     skipsTaskbar = isInProperty "_NET_WM_STATE" "_NET_WM_STATE_SKIP_TASKBAR"
+
+isGlass :: Query Bool
+isGlass = resource =? "xm-keys" <||> resource =? "xm-netwatch" <||> resource =? "xm-overview"
+          <||> resource =? "xm-nightlight-panel" <||> resource =? "xm-theme-panel"
 
 -- Mapped before xmonad managed it: opened while xmonad restarted (Alt+Q),
 -- drawn already. xm-loading saw it map with no mark and won't watch it, so
@@ -592,7 +627,7 @@ myManageHook = composeAll
   , resource  =? "xm-netwatch" --> doCenterFloat -- net panel (Alt+Ctrl+/)
   , resource  =? "xm-nightlight-panel" --> doCenterFloat -- night light (Alt+Ctrl+Z)
   , resource  =? "xm-theme-panel" --> doCenterFloat -- theme (Alt+Ctrl+T)
-  , resource  =? "xm-overview" --> doCenterFloat -- all workspaces (Super)
+  , resource  =? "xm-overview" --> doCenterFloat -- all workspaces (Super twice)
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
   , className =? "copyq"     --> doCenterFloat
@@ -685,11 +720,13 @@ myStartupHook = do
 ------------------------------------------------------------------------
 -- xmobar: workspaces, layout and window title on the left
 
-myPP :: PP
-myPP = def
+-- glass: the open glass windows, which get no dot
+myPP :: [Window] -> PP
+myPP glass = def
   { -- the spaces go into the name itself, so clickablePP makes the whole
     -- cell clickable, not just the digit
-    ppRename          = \name _ -> pad name
+    ppRename          = \name ws -> dots (if name `elem` everyOther then cWhite else "#fffffe")
+                                     (length (filter (`notElem` glass) (W.integrate' (W.stack ws)))) (pad name)
   , ppCurrent         = xmobarColor cWhite cPurple
   , ppVisible         = xmobarColor cWhite cPurpleDark   -- shown on another monitor
   , ppHidden          = xmobarColor cWhite ""
@@ -703,6 +740,28 @@ myPP = def
                           other                         -> other
   , ppExtras          = [programName]
   }
+  where everyOther = [ws | (ws, True) <- zip myWorkspaces (cycle [True, False])]
+
+-- A dot under a workspace's number for each window on it, up to 6 (more don't
+-- fit: a line). They take no width: xmobar draws them as boxes around the
+-- number of which only the bottom line shows, 2 px thick and 2 px long, one
+-- box in the other. A box's line runs from the cell's left edge to its right
+-- one, offset=C moves both ends in by that much, ml and mr out again, and
+-- half its thickness is added at each end. Equal boxes next to each other
+-- xmobar draws as one (a window on 1 and one on 2: a line from dot to dot), so
+-- every other workspace has a white of its own, no different to the eye.
+dots :: String -> Int -> String -> String
+dots white n cell
+  | n > most  = line 1 (cellWidth - 2) cell
+  | otherwise = foldr (\i -> line (left + 4 * i) 2) cell [0 .. n - 1]
+  where
+    most = 6
+    cellWidth = 24   -- three characters of the bar's font, 8 px each
+    left = (cellWidth - (4 * n - 2)) `div` 2
+    line from len inner = concat
+      [ "<box type=Bottom width=2 color=", white, " offset=C", show cellWidth
+      , " ml=", show (cellWidth - 1 - from), " mr=", show (from + len - 1)
+      , " mb=2>", inner, "</box>" ]
 
 -- The focused window's program by its usual name, from its app class
 -- instead of its title: "TelegramDesktop" -> "Telegram", our "xm-keys" ->
@@ -757,14 +816,15 @@ programNames = M.fromList
   , ("xm-netwatch",          "Net panel")   -- Alt+Ctrl+/
   , ("xm-nightlight-panel",  "Night light") -- Alt+Ctrl+Z
   , ("xm-theme-panel",       "Theme")       -- Alt+Ctrl+T
-  , ("xm-overview",          "Workspaces")  -- Super
+  , ("xm-overview",          "Workspaces")  -- Super twice
   ]
 
 -- the scratchpad's hidden workspace stays out of the bar
 -- xmonad knows the bar it is to stop by this very command: after an update that
 -- changed it, Alt+Q left the old bar running under the new one. Hence the pkill
 mySB = statusBarProp (afterWelcome ++ "pkill -x xmobar; rc=$(xm-bar config); exec xmobar \"${rc:-$HOME/.config/xmobar/xmobarrc}\"")   -- a shorter one on a small screen
-         (clickablePP (filterOutWsPP [scratchpadWorkspaceTag] myPP))
+         (openGlass >>= clickablePP . filterOutWsPP [scratchpadWorkspaceTag] . myPP)
+  where openGlass = withWindowSet (filterM (runQuery isGlass) . W.allWindows)
 
 ------------------------------------------------------------------------
 

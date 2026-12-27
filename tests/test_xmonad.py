@@ -762,6 +762,95 @@ FROST = "3865470565"   # _NET_WM_WINDOW_OPACITY at full frost: 0.90, frost.glsl'
 COVER = "3848290696"   # plain frost, the program not showing yet: 0.896
 
 
+class BarDots(XmonadCase):
+    """A dot under a workspace's number on the bar for each window on it."""
+
+    def dots(self):
+        """What xmonad tells the bar: {workspace: its dots}."""
+        log = self.x._run("xprop", "-root", "-notype", "_XMONAD_LOG").stdout.split("|")[0]
+        cells = re.findall(r"((?:<box [^>]*>)*) (\d) ((?:</box>)*)", log)
+        for opened, ws, closed in cells:
+            self.assertEqual(opened.count("<box"), closed.count("</box>"), f"workspace {ws}: {log}")
+        self.assertEqual([ws for _, ws, _ in cells], list("123456789"))
+        return {int(ws): opened.count("<box") for opened, ws, _ in cells if opened}
+
+    def wait_dots(self, want):
+        try:
+            wait_for(lambda: self.dots() == want, what="the dots")
+        except AssertionError:
+            self.fail(f"dots {self.dots()}, not {want}")
+
+    def test_one_for_each_window(self):
+        self.wait_dots({})
+        first, _ = self.window(), self.window(dialog=True)
+        self.wait_dots({1: 2})
+        self.x.key("alt+ctrl+Right")
+        self.window()
+        self.wait_dots({1: 2, 2: 1})
+        first.close()
+        self.wait_dots({1: 1, 2: 1})
+
+    def test_none_for_the_glass_windows(self):
+        self.window()
+        for _, _, cls in ToggledWindows.KEYS:
+            with self.subTest(window=cls):
+                glass = self.window(cls=cls)
+                self.wait_dots({1: 1})
+                glass.close()
+
+    def bar(self):
+        """Starts the real xmobar. Returns what gives the length of each white
+        stretch in the dots' two rows of it."""
+        rc = self.sb.root / "xmobarrc"
+        rc.write_text('Config { font = "monospace 10", bgColor = "#000000", fgColor = "#ffffff", '
+                      'position = BottomHM 24 6 6 0 6, commands = [Run UnsafeXMonadLog], '
+                      'template = "%UnsafeXMonadLog%}{" }\n')
+        bar = self.sb.popen("/usr/bin/xmobar", rc, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(bar.wait, 5)
+        self.addCleanup(bar.terminate)
+
+        def drawn():
+            top = SCREEN[1] - 6 - 24
+            im = ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
+            rows = ["".join("#" if min(im.getpixel((i, top + y))) > 200 else " " for i in range(6, 400))
+                    for y in (20, 21)]
+            return [len(r) for r in rows[0].split()] if rows[0] == rows[1] else None
+        return drawn
+
+    def test_as_xmobar_draws_them(self):
+        """Counted on the screen: 2 px dots under the numbers, apart from each
+        other; from 7 windows on one line."""
+        drawn = self.bar()
+
+        def wait_drawn(what, right):
+            try:
+                wait_for(lambda: right(drawn() or []), 5, what=what)
+            except AssertionError:
+                self.fail(f"{what}: drawn {drawn()}")
+
+        for n in range(1, 7):
+            self.window()
+            # (a font a pixel wider or narrower per letter stretches them a little)
+            wait_drawn(f"{n} dots", lambda d: len(d) == n and max(d) <= 3)
+        self.window()
+        wait_drawn("a line", lambda d: len(d) == 1 and d[0] > 18)
+
+    def test_the_same_number_on_the_next_workspace(self):
+        """xmobar draws equal boxes next to each other as one: a window on 1
+        and one on 2 gave a line from the one dot to the other."""
+        drawn = self.bar()
+        for windows in (1, 2):
+            for ws in (1, 2, 3):
+                self.x._run("xdotool", "set_desktop", str(ws - 1))
+                wait_for(lambda: self.x.current_ws() == ws - 1, what=f"workspace {ws}")
+                self.window()
+            self.wait_dots({1: windows, 2: windows, 3: windows})
+            try:
+                wait_for(lambda: len(d := drawn() or []) == 3 * windows and max(d) <= 3, 5, what="dots apart")
+            except AssertionError:
+                self.fail(f"{windows} on each of three workspaces: drawn {drawn()}")
+
+
 class FrostedPlaceholder(XmonadCase):
     """New windows stay frosted (marked for picom) until the program first
     draws into them: no empty bordered tile while it starts."""

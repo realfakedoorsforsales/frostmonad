@@ -6,6 +6,16 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.18.0 — 2026-12-27
+
+- **Super** shows this workspace's windows as Ubuntu's does: they shrink from their places to
+  beside each other over the blurred wallpaper, still live (a video plays on). Pick one with
+  the arrows, the wheel or the mouse, Enter or a click goes to it, and they grow back.
+- Two quick taps show all the workspaces (one did before); on an empty workspace one is still
+  enough. One tap waits 0.25 s for a second, so nothing else flashes up first.
+- Dots under the workspace numbers on the bar: one for each window there (from 7 on, a
+  line). They take no width.
+
 ## 1.17.0 — 2026-12-26
 
 - The Fn keys work on the lock screen: volume, mute, microphone, brightness (hold them to

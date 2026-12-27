@@ -1,17 +1,19 @@
-"""The overview of all workspaces (a tap of Super: xm-overview), the real one
-with your xmonad.hs in a hidden Xvfb screen."""
+"""The overview (xm-overview), the real one with your xmonad.hs in a hidden Xvfb
+screen: a tap of Super shrinks this workspace's windows to beside each other,
+two quick ones show all workspaces on a ring."""
 import fcntl
 import importlib.machinery
 import importlib.util
+import re
 import sys
 import time
 import unittest
 import unittest.mock
 
-from PIL import ImageGrab
+from PIL import ImageChops, ImageGrab
 
 from test_xmonad import XmonadCase
-from xmtest import BIN, SCREEN, Window, wait_for
+from xmtest import BIN, REPO, SCREEN, Window, wait_for
 
 RED, GREEN, BLUE = (0xAA, 0x33, 0x33), (0x33, 0xAA, 0x33), (0x33, 0x33, 0xAA)
 FOCUS = (198, 120, 221)   # the picked one's frame: #c678dd
@@ -74,11 +76,99 @@ class Ring(unittest.TestCase):
         self.assertEqual(command(0, -1, 0), "take 2 . drop 8 $ cycle workspaces")
 
 
+class Beside(unittest.TestCase):
+    """Where the windows go."""
+    ROOM = (60, 80, 1800, 900)
+
+    def test_all_by_one_scale_in_the_room_and_apart(self):
+        mod = script()
+        for sizes in ([(1900, 1000)], [(950, 1000), (950, 500), (950, 500)], [(950, 1000)] * 9, [(300, 200)],
+                      [(400, 3000)] * 2, [(1900, 1000)] * 5, [(950, 1000)] + [(950, 120)] * 8):
+            with self.subTest(sizes=sizes):
+                boxes = mod.beside(sizes, self.ROOM)
+                scales = {round(got / size, 6) for b, s in zip(boxes, sizes) for got, size in zip(b[2:], s)}
+                self.assertEqual(len(scales), 1, "one is larger than it should be")
+                self.assertLessEqual(max(scales), mod.LARGEST)
+                for x, y, w, h in boxes:
+                    self.assertGreaterEqual(x, 60 - 0.01)
+                    self.assertGreaterEqual(y, 80 - 0.01)
+                    self.assertLessEqual(x + w, 1860.01)
+                    self.assertLessEqual(y + h, 980.01)
+                for i, (x, y, w, h) in enumerate(boxes):
+                    for u, v, k, m in boxes[i + 1:]:
+                        self.assertTrue(x + w + mod.GAP <= u + 0.01 or u + k + mod.GAP <= x + 0.01
+                                        or y + h + mod.GAP <= v + 0.01 or v + m + mod.GAP <= y + 0.01, "too close")
+
+    def test_more_rows_only_when_they_show_larger(self):
+        mod = script()
+
+        def rows(sizes):
+            return len({round(y + h / 2) for _, y, _, h in mod.beside(sizes, self.ROOM)})
+        self.assertEqual([rows([(950, 1000)] * n) for n in (1, 2, 3)], [1, 1, 1])
+        self.assertEqual([rows([(1900, 1000)] * n) for n in (2, 5, 9)], [1, 2, 3])
+
+    def test_up_and_down_go_to_the_nearest_in_the_next_row(self):
+        mod = script()
+        panes = [unittest.mock.Mock(spot=box) for box in mod.beside([(1900, 1000)] * 5, self.ROOM)]
+        rows = {}
+        for p in panes:
+            rows.setdefault(round(p.spot[1] + p.spot[3] / 2), []).append(p)
+        top, low = (rows[y] for y in sorted(rows))
+        self.assertIs(mod.above_or_below(panes, top[0], 1), low[0])
+        self.assertIs(mod.above_or_below(panes, low[-1], -1), top[-1])
+        self.assertIs(mod.above_or_below(panes, top[0], -1), low[0], "not round")
+        one = [unittest.mock.Mock(spot=(x, 0, 90, 90)) for x in (0, 100, 200)]
+        self.assertIs(mod.above_or_below(one, one[2], 1), one[0])
+
+
 class SuperTap(XmonadCase):
     """When Super opens it; the program itself is a stub that only logs."""
 
-    def opened(self):
-        return self.sb.calls().count("xm-overview")
+    def opened(self, what="xm-overview windows"):
+        return self.sb.calls().count(what)
+
+    def taps(self, *gaps):
+        """Super, and again after each gap (seconds)."""
+        self.x._run("xdotool", "key", "Super_L", *(a for g in gaps for a in ("sleep", str(g), "key", "Super_L")))
+
+    def test_two_quick_taps_are_the_workspaces(self):
+        """The windows' view starts at the first, and sees on the root window
+        that it isn't wanted."""
+        self.taps()
+        wait_for(self.opened, 2, what="the windows")
+        self.assertEqual(self.x.root_prop("_XM_OVERVIEW"), "1")
+        time.sleep(0.5)
+        self.taps(0.15)
+        wait_for(lambda: self.opened("xm-overview"), 2, what="the workspaces")
+        self.assertEqual(self.x.root_prop("_XM_OVERVIEW"), "2")
+        self.assertEqual((self.opened(), self.opened("xm-overview")), (2, 1))
+
+    def test_two_slow_taps_or_a_key_between_are_not(self):
+        self.taps(0.6)
+        wait_for(lambda: self.opened() == 2, 2, what="two taps")
+        time.sleep(0.5)
+        self.x._run("xdotool", "key", "Super_L", "key", "super+t", "key", "Super_L")
+        wait_for(lambda: self.opened() == 4, 2, what="two more")
+        self.assertEqual(self.opened("xm-overview"), 0)
+
+    def test_the_second_press_already_calls_the_windows_off(self):
+        """They wait only that long. Held, it isn't a tap: nothing opens."""
+        self.x._run("xdotool", "key", "Super_L", "sleep", "0.1", "keydown", "Super_L")
+        wait_for(lambda: self.x.root_prop("_XM_OVERVIEW") == "2", 2, what="the windows called off")
+        time.sleep(0.5)
+        self.x._run("xdotool", "keyup", "Super_L")
+        time.sleep(0.2)
+        self.assertEqual((self.opened(), self.opened("xm-overview")), (1, 0))
+
+    def test_the_windows_wait_as_long_as_a_second_press_counts(self):
+        source = (REPO / "xmonad/xmonad.hs").read_text()
+        self.assertEqual(int(re.search(r"(?m)^twiceTime = (\d+)", source)[1]), script().TWICE)
+
+    def test_a_third_tap_is_a_first_one(self):
+        self.taps(0.1, 0.1)
+        wait_for(lambda: self.opened() == 2, 2, what="the third")
+        self.assertEqual(self.opened("xm-overview"), 1)
+        self.assertEqual(self.x.root_prop("_XM_OVERVIEW"), "1")
 
     def test_a_tap_opens_it_super_with_a_letter_does_not(self):
         self.x.key("super+t")
@@ -111,22 +201,18 @@ class SuperTap(XmonadCase):
         self.wait_calls("xm-overview watch", 5)
 
 
-class Overview(XmonadCase):
+class Opened(XmonadCase):
     real = ("xm-overview", "xm-loading")
-
-    def setUp(self):
-        super().setUp()
-        wait_for(lambda: self.x._run("xprop", "-root", "_NET_SUPPORTED").stdout, what="X")
-        self.red = self.window(cls="Red", colour="aa3333")
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
-        self.green = self.window(cls="Green", colour="33aa33")
+    TAPS = ("Super_L",)
 
     def find(self):
         return self.x._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-overview$").stdout.split()
 
     def open(self):
-        self.x.key("Super_L")
+        self.x._run("xdotool", "key", *self.TAPS)
+        return self.opened()
+
+    def opened(self):
         w = int(wait_for(self.find, 5, what="the overview")[0])
         wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 4, what="it to have faded in")
         wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == w, what="the focus on it")
@@ -147,6 +233,265 @@ class Overview(XmonadCase):
             except OSError:
                 return False
         return True
+
+
+class Windows(Opened):
+    """One tap: this workspace's windows beside each other."""
+
+    def setUp(self):
+        super().setUp()
+        self.red = self.window(cls="Red", colour="aa3333")
+        self.green = self.window(cls="Green", colour="33aa33")
+        self.blue = self.window(cls="Blue", colour="3333aa")   # the main one; the focus is on it
+
+    def spread(self):
+        return self.x._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-spread$").stdout.split()
+
+    def grab(self):
+        return ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
+
+    def boxes(self, shot=None):
+        """Where each colour is on the screen: (left, top, right, bottom)."""
+        shot = shot or self.grab()
+        out = {}
+        for c in (RED, GREEN, BLUE):
+            r, g, b = (band.point([255 * (v == want) for v in range(256)]) for band, want in zip(shot.split(), c))
+            box = ImageChops.multiply(ImageChops.multiply(r, g), b).getbbox()
+            if box:
+                out[c] = box
+        return out
+
+    def open(self):
+        """Opens it and waits till they stand beside each other."""
+        self.x.key("Super_L")
+        w = int(wait_for(self.spread, 5, what="the windows' view")[0])
+        time.sleep(script().MOVE)
+        before = None
+        while before != (before := self.boxes()):
+            time.sleep(0.05)
+        return w
+
+    def closed(self):
+        wait_for(lambda: not self.spread(), 3, what="it to close")
+
+    def picked(self):
+        """The one with the bright frame."""
+        shot = self.grab()
+        return [c for c, (x, y, _, bottom) in self.boxes(shot).items()
+                if FOCUS in [shot.getpixel((x - i, (y + bottom) // 2)) for i in range(1, 6)]]
+
+    def picks(self, colour):
+        wait_for(lambda: self.picked() == [colour], 2, what=f"{colour} picked")
+
+    def middle(self, colour):
+        x, y, right, bottom = self.boxes()[colour]
+        return str((x + right) // 2), str((y + bottom) // 2)
+
+    def focused(self, window):
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == window.id, 2, what="the focus on it")
+
+    def test_all_shrink_beside_each_other(self):
+        """In the order they stood, by one scale, the focused one picked, none
+        of another workspace's."""
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.window(cls="Other", colour="ffff00")
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        time.sleep(0.2)
+        full = self.boxes()
+        self.open()
+        shot = self.grab()
+        small = self.boxes(shot)
+        self.assertEqual(sorted(small, key=lambda c: small[c][0]), [BLUE, GREEN, RED])
+        self.assertLess(small[BLUE][2], small[GREEN][0])
+        self.assertLess(small[GREEN][2], small[RED][0])
+        scales = [(small[c][i + 2] - small[c][i]) / (full[c][i + 2] - full[c][i]) for c in small for i in (0, 1)]
+        self.assertLess(max(scales) - min(scales), 0.02, scales)
+        self.assertLessEqual(max(scales), script().LARGEST)
+        self.assertEqual(self.picked(), [BLUE])
+        self.assertNotIn((255, 255, 0), {c for _, c in shot.getcolors(1 << 24)})
+
+    def test_from_their_places_and_back_to_the_pixel(self):
+        """Nothing jumps: it starts as the screen was, ends so, and they only
+        get smaller on the way in, larger on the way out."""
+        before = self.grab()
+        self.assertEqual(set(self.boxes(before)), {RED, GREEN, BLUE})
+        for keys, way in (("Super_L", -1), ("Escape", 1)):
+            with self.subTest(keys=keys):
+                self.x.key(keys)
+                widths, end = [], time.monotonic() + 1.2
+                while time.monotonic() < end:
+                    line = ImageGrab.grab(bbox=(0, SCREEN[1] // 2, SCREEN[0], SCREEN[1] // 2 + 1),
+                                          xdisplay=self.x.display).convert("RGB")   # one line: ~200 a second
+                    widths.append(sum(n for n, c in line.getcolors(SCREEN[0]) if c == BLUE))
+                self.assertGreater(len(set(widths)), 3, f"no motion seen: {widths}")
+                self.assertEqual([(a, b) for a, b in zip(widths, widths[1:]) if (b - a) * way < 0], [], widths)
+        self.closed()
+        self.assertIsNone(ImageChops.difference(before, self.grab()).getbbox())
+
+    def test_arrows_pick_and_enter_goes(self):
+        self.open()
+        self.x.key("Right")
+        self.picks(GREEN)
+        self.x.key("Left", "Left")   # from the first on to the last
+        self.picks(RED)
+        self.assertEqual(self.x.window_id_prop("_NET_ACTIVE_WINDOW"), self.blue.id, "an arrow only picks")
+        self.x.key("Return")
+        self.closed()
+        self.focused(self.red)
+
+    def test_the_mouse_picks_a_click_goes(self):
+        """It ends over another window: that one doesn't take the focus."""
+        self.open()
+        self.x._run("xdotool", "mousemove", *self.middle(GREEN))
+        self.picks(GREEN)
+        self.x._run("xdotool", "click", "5")   # the wheel: the next one
+        self.picks(RED)
+        self.x._run("xdotool", "mousemove", *self.middle(GREEN))
+        self.picks(GREEN)
+        x, y = self.middle(BLUE)
+        at = int(x) + 5, int(y)
+        self.x._run("xdotool", "mousemove", *map(str, at), "sleep", "0.1", "click", "1")
+        self.closed()
+        self.focused(self.blue)
+        self.open()
+        x, y, right, bottom = self.boxes()[GREEN]
+        self.x._run("xdotool", "mousemove", str(x + 5), str(bottom - 5), "sleep", "0.1", "click", "1")   # over blue's or red's place
+        self.closed()
+        time.sleep(0.4)
+        self.focused(self.green)
+
+    def test_escape_super_and_a_click_beside_them_stay(self):
+        for leave in (("key", "Escape"), ("key", "Super_L"), ("mousemove", "20", "1000", "click", "1")):
+            with self.subTest(leave=leave):
+                self.x.key("alt+Tab")   # not the first one
+                time.sleep(0.6)         # its zoom; and no second tap
+                before = self.x.window_id_prop("_NET_ACTIVE_WINDOW")
+                self.open()
+                self.x.key("Right")
+                self.x._run("xdotool", *leave)
+                self.closed()
+                wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == before, what="the focus back")
+                self.assertTrue(self.typed_into(before), "the keyboard isn't back")
+
+    def typed_into(self, w):
+        """Has this window the keyboard?"""
+        return self.x._run("xdotool", "getwindowfocus").stdout.strip() == str(w)
+
+    def test_started_again_it_closes(self):
+        """As an xmonad from before an update does at every tap, till Alt+Q."""
+        before = self.grab()
+        self.open()
+        self.x._run("xm-overview", "windows")
+        self.closed()
+        self.focused(self.blue)
+        self.assertIsNone(ImageChops.difference(before, self.grab()).getbbox())
+
+    def test_alt_tab_closes_it(self):
+        self.open()
+        self.x.key("alt+Tab")
+        self.closed()
+        self.focused(self.green)
+
+    def test_another_workspace_closes_it_at_once(self):
+        self.open()
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.closed()
+        self.assertEqual(self.boxes(), {})
+
+    def test_windows_behind_a_full_one_have_their_picture(self):
+        """Full layout: X has none of the two behind, the watcher does. The one
+        you pick comes to the front."""
+        self.x.key("alt+space", "alt+space")
+        wait_for(lambda: not self.red.mapped(), what="the full layout")
+        time.sleep(0.3)
+        self.open()
+        self.assertEqual(set(self.boxes()), {RED, GREEN, BLUE})
+        self.assertEqual(self.picked(), [BLUE])
+        self.x._run("xdotool", "mousemove", *self.middle(GREEN), "sleep", "0.1", "click", "1")
+        self.closed()
+        wait_for(self.green.mapped, 2, what="green in front")
+        self.focused(self.green)
+        self.assertFalse(self.blue.mapped())
+
+    def test_they_are_live(self):
+        """A window that draws meanwhile is drawn in it too."""
+        self.window(cls="Late", colour="ffff00", paint_delay=100, first_paint="60x40", whole_after=2500)
+
+        def yellow():
+            return sum(n for n, c in self.grab().getcolors(1 << 24) if c == (255, 255, 0))
+        self.open()
+        part = yellow()
+        self.assertLess(part, 60 * 40, "drawn whole already: nothing to see")
+        wait_for(lambda: yellow() > 20 * 60 * 40, 5, what="its new picture")
+        self.assertTrue(self.spread())
+
+    def test_it_leaves_the_bar_alone(self):
+        bar = Window(self.x, window_type="dock", cls="xmobar", size=f"{SCREEN[0]}x24", colour="ff00ff", paint_delay=0)
+        self.addCleanup(bar.close)
+        time.sleep(0.5)
+        i = self.x.info(self.open())
+        b = bar.info()
+        self.assertGreaterEqual(i["y"], b["y"] + b["height"])
+        self.assertEqual(i["y"] + i["height"], SCREEN[1])
+        self.assertEqual(self.x.pixel(SCREEN[0] // 2, b["y"] + 12), (255, 0, 255))
+
+    def test_an_empty_workspace_shows_all_of_them(self):
+        """One tap or two: the second doesn't close what the first opened."""
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        for taps in (("Super_L",), ("Super_L", "sleep", "0.1", "key", "Super_L")):
+            with self.subTest(taps=taps):
+                self.x._run("xdotool", "key", *taps)
+                w = self.opened()
+                self.assertIn("Workspaces", self.x.prop(w, "WM_NAME"))
+                time.sleep(0.3)
+                self.assertEqual(self.find(), [str(w)])
+                self.x.key("Escape")
+                super().closed()
+
+    def test_two_quick_taps_show_only_the_workspaces(self):
+        """Also at the end of the time for it: nothing of the windows' view."""
+        before = self.boxes()
+        for gap in ("0.05", "0.15", "0.2"):
+            with self.subTest(gap=gap):
+                self.x._run("xdotool", "key", "Super_L", "sleep", gap, "key", "Super_L")
+                while (now := self.boxes()) and not self.find():   # grabbed before it is there
+                    self.assertEqual(self.spread(), [])
+                    self.assertEqual(now, before)
+                self.opened()
+                self.assertEqual(self.spread(), [])
+                self.x.key("Escape")
+                super().closed()
+                time.sleep(0.3)
+
+    def test_taps_as_it_goes(self):
+        """One brings the windows back, two the workspaces."""
+        self.open()
+        time.sleep(0.3)
+        self.x._run("xdotool", "key", "Escape", "sleep", "0.05", "key", "Super_L")
+        time.sleep(0.8)
+        self.assertEqual(len(self.spread()), 1)
+        self.assertLess(self.boxes()[BLUE][2], self.boxes()[GREEN][0])
+        self.assertGreater(self.boxes()[BLUE][1], 50, "back in its place")
+        self.x._run("xdotool", "key", "Escape", "sleep", "0.05", "key", "Super_L", "sleep", "0.1", "key", "Super_L")
+        self.opened()
+        self.assertEqual(self.spread(), [])
+
+
+class Overview(Opened):
+    """Two taps: all workspaces."""
+    TAPS = ("Super_L", "sleep", "0.1", "key", "Super_L")
+
+    def setUp(self):
+        super().setUp()
+        wait_for(lambda: self.x._run("xprop", "-root", "_NET_SUPPORTED").stdout, what="X")
+        self.red = self.window(cls="Red", colour="aa3333")
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.green = self.window(cls="Green", colour="33aa33")
 
     def tile(self, w, d):
         """The middle of a miniature, on the screen: 0 and 1 the two in the
@@ -228,10 +573,9 @@ class Overview(XmonadCase):
                 if leave == "Return":
                     self.x.key("Right")
                     time.sleep(0.3)
-                self.x._run("xdotool", "key", leave, "sleep", "0.06", "key", "Super_L")
+                self.x._run("xdotool", "key", leave, "sleep", "0.06", "key", *self.TAPS)
                 time.sleep(0.6)   # the first one is gone
-                w = int(wait_for(self.find, 5, what="the overview again")[0])
-                wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 4, what="it to have faded in")
+                self.opened()
                 self.assertEqual(self.x.current_ws(), ws)
                 self.x.key("Escape")
                 self.closed()

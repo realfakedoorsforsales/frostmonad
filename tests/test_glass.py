@@ -125,6 +125,12 @@ class Theme(GlassWindow):
 
 
 class Workspaces(GlassWindow):
+    """Two quick taps open it, one closes it."""
+
+    def press(self, key):
+        twice = key == "Super_L" and not self.find("xm-overview")
+        self.x._run("xdotool", "key", key, *(("sleep", "0.1", "key", key) if twice else ()))
+
     def test_once(self):
         self.once("xm-overview", "Super_L", "Escape", "Return", "Super_L")
 

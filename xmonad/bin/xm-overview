@@ -1,8 +1,20 @@
 #!/usr/bin/python3
-"""The nine workspaces as miniatures on a ring, in a see-through window like
-the help window: two in the middle, the one before and the one after them
-smaller and see-through at the sides, the others a scroll away. A tap of Super
-opens it (xmonad.hs, superTap) and closes it again.
+"""Super's two views, as Ubuntu has them (xmonad.hs, superTap).
+
+A tap: this workspace's windows shrink from where they are to beside each other
+over the blurred wallpaper, from left to right as they stood; the one you pick
+grows back to its place, and the others with it. They are the windows' own live
+pictures (a video plays on), drawn by the graphics card in a window that covers
+the workspace but not the bar; the programs themselves are not resized.
+
+    ← → ↑ ↓, wheel, mouse   pick one
+    Enter, Space, click     go to it
+    Esc, Super, a click beside them   all go back
+
+Two quick taps: the nine workspaces as miniatures on a ring, in a see-through
+window like the help window: two in the middle, the one before and the one
+after them smaller and see-through at the sides, the others a scroll away. On
+an empty workspace one tap is enough: there is no window to show.
 
     ← →  or  ↑ ↓   pick the one before / after; the ring turns when that
                    isn't in the middle (from the last one on to the first)
@@ -10,24 +22,30 @@ opens it (xmonad.hs, superTap) and closes it again.
     Enter, click   go there; one at a side comes to the middle first
     Esc, Super, a click beside it: stay where you are
 
-    xm-overview          open it (xmonad runs this)
+    xm-overview windows  the windows (xmonad runs this at the first tap)
+    xm-overview          the ring (at the second)
     xm-overview watch    keep the pictures of hidden windows (xmonad starts it
                          on every start and restart; a second copy exits)
+
+The windows wait TWICE ms before they move: a second tap in that time is for the
+ring, and nothing of them has shown. xmonad says so in _XM_OVERVIEW on the root
+window (1: the windows, 2: the ring). They get ready meanwhile.
 
 X keeps no picture of a window that isn't shown, and a workspace you left has
 only such windows. So `watch` holds on to the picture X draws each window
 into (Composite's window pixmap: the one picom shows, no copy, no cost while
 nothing changes). When a window is hidden that picture is its last; it is
-shrunk to a miniature on the graphics card (XRender), put on the window as
-_XM_THUMB, and the big one let go. A window on screen is pictured as the
-overview opens. No picture (hidden since before the watcher started): the
-program's name on a plain tile. The pictures stay in the X server: nothing is
-written to disk. It waits on X's events, no polling.
+shrunk to half on the graphics card (XRender), put on the window as _XM_THUMB,
+and the big one let go. A window on screen is pictured as the overview opens.
+No picture (hidden since before the watcher started): the program's name on a
+plain tile. The pictures stay in the X server: nothing is written to disk. It
+waits on X's events, no polling.
 """
 import ctypes
 import fcntl
 import math
 import os
+import select
 import subprocess
 import sys
 import time
@@ -35,6 +53,7 @@ import warnings
 
 NAME = "xm-overview"   # lock and WM_CLASS
 SCALE = 0.18           # a miniature's size, of the real one
+KEPT = 0.5             # the pictures of hidden windows are kept at this size: among others none shows larger
 SIDE = 0.6             # the two at the sides: their size, of one in the middle
 DIM = 0.45             # and how opaque they are
 COUNT = 9              # xmonad.hs, myWorkspaces
@@ -42,13 +61,21 @@ SLIDE_MS = 180         # the ring turning by one
 TOUCHPAD_MS = 120      # two fingers send ~60 scrolls a second: one turn per this long
 FADE_MS = 200          # closing: as the help window
 FADE_TOP = 0.89        # from here: 0.90-0.99 is frost.glsl's frost band
+TWICE = 250            # ms: xmonad.hs, twiceTime
+MOVE = 0.25            # seconds the windows take to their places and back
+LARGEST = 0.7          # their size at most, of the real one: one alone still shrinks
+BLUR = 16              # the wallpaper behind them, blurred: shrunk so many times and back
+SHADE = 0.65           # and darkened: as glass
 
 P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
+KEY_PRESS, BUTTON_PRESS, BUTTON_RELEASE, MOTION, FOCUS_OUT, PROPERTY_NOTIFY = 2, 4, 5, 6, 10, 28
+PROPERTY_CHANGE = 1 << 22
+INPUT = 1 << 0 | 1 << 2 | 1 << 3 | 1 << 6 | 1 << 21   # keys, buttons, the mouse moving, the focus
 UNMAP_NOTIFY, DESTROY_NOTIFY, MAP_NOTIFY, CONFIGURE_NOTIFY = 18, 17, 19, 22
 SUBSTRUCTURE_NOTIFY = 1 << 19
 IS_VIEWABLE, INPUT_ONLY = 2, 2
-XA_CARDINAL, XA_PIXMAP, XA_WINDOW = 6, 20, 33
-ARGB32, OP_SRC, REPEAT_PAD, CP_REPEAT = 0, 1, 2, 1
+XA_ATOM, XA_CARDINAL, XA_PIXMAP, XA_WINDOW = 4, 6, 20, 33
+ARGB32, OP_SRC, OP_OVER, REPEAT_PAD, CP_REPEAT = 0, 1, 3, 2, 1
 Z_PIXMAP = 2
 
 
@@ -67,8 +94,40 @@ class XConfigureEvent(ctypes.Structure):   # Map, Unmap and DestroyNotify start 
                 ("above", L), ("override_redirect", I)]
 
 
+class XInputEvent(ctypes.Structure):   # a key or a button; the mouse moving up to `state`
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("window", L), ("root", L),
+                ("subwindow", L), ("time", L), ("x", I), ("y", I), ("x_root", I), ("y_root", I), ("state", U),
+                ("code", U), ("same_screen", I)]
+
+
+class XFocusChangeEvent(ctypes.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("window", L), ("mode", I),
+                ("detail", I)]
+
+
+class XPropertyEvent(ctypes.Structure):   # a DamageNotify's window is in the same place
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("window", L), ("atom", L),
+                ("time", L), ("state", I)]
+
+
 class XEvent(ctypes.Union):
-    _fields_ = [("type", I), ("xconfigure", XConfigureEvent), ("pad", ctypes.c_long * 24)]
+    _fields_ = [("type", I), ("xconfigure", XConfigureEvent), ("input", XInputEvent),
+                ("focus", XFocusChangeEvent), ("property", XPropertyEvent), ("pad", ctypes.c_long * 24)]
+
+
+class XSetWindowAttributes(ctypes.Structure):
+    _fields_ = [("background_pixmap", L), ("background_pixel", L), ("border_pixmap", L), ("border_pixel", L),
+                ("bit_gravity", I), ("win_gravity", I), ("backing_store", I), ("backing_planes", L),
+                ("backing_pixel", L), ("save_under", I), ("event_mask", ctypes.c_long),
+                ("do_not_propagate_mask", ctypes.c_long), ("override_redirect", I), ("colormap", L), ("cursor", L)]
+
+
+class XineramaScreenInfo(ctypes.Structure):
+    _fields_ = [("number", I)] + [(name, ctypes.c_short) for name in ("x", "y", "width", "height")]
+
+
+class XRenderColor(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_ushort) for name in ("red", "green", "blue", "alpha")]
 
 
 class XClassHint(ctypes.Structure):
@@ -92,6 +151,9 @@ class PictureAttributes(ctypes.Structure):   # only the first field is used (CP_
 x11 = ctypes.CDLL("libX11.so.6")
 xcomposite = ctypes.CDLL("libXcomposite.so.1")
 xrender = ctypes.CDLL("libXrender.so.1")
+xdamage = ctypes.CDLL("libXdamage.so.1")
+xinerama = ctypes.CDLL("libXinerama.so.1")
+xext = ctypes.CDLL("libXext.so.6")
 for lib, name, res, args in [
     (x11, "XOpenDisplay", P, [ctypes.c_char_p]),
     (x11, "XCloseDisplay", I, [P]),
@@ -127,6 +189,26 @@ for lib, name, res, args in [
     (xrender, "XRenderSetPictureTransform", None, [P, L, P]),
     (xrender, "XRenderSetPictureFilter", None, [P, L, ctypes.c_char_p, P, I]),
     (xrender, "XRenderComposite", None, [P, I, L, L, L] + [I] * 6 + [U, U]),
+    (xrender, "XRenderFillRectangle", None, [P, I, L, ctypes.POINTER(XRenderColor), I, I, U, U]),
+    (xrender, "XRenderCreateSolidFill", L, [P, ctypes.POINTER(XRenderColor)]),
+    (x11, "XPending", I, [P]),
+    (x11, "XConnectionNumber", I, [P]),
+    (x11, "XLookupKeysym", L, [ctypes.POINTER(XInputEvent), I]),
+    (x11, "XChangeWindowAttributes", I, [P, L, L, ctypes.POINTER(XSetWindowAttributes)]),
+    (x11, "XSetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
+    (x11, "XStoreName", I, [P, L, ctypes.c_char_p]),
+    (x11, "XMoveResizeWindow", I, [P, L, I, I, U, U]),
+    (x11, "XRestackWindows", I, [P, ctypes.POINTER(L), I]),
+    (x11, "XMapWindow", I, [P, L]),
+    (x11, "XMapRaised", I, [P, L]),
+    (x11, "XUnmapWindow", I, [P, L]),
+    (x11, "XSetInputFocus", I, [P, L, I, L]),
+    (xext, "XShapeCombineRectangles", None, [P, L, I, I, I, P, I, I, I]),
+    (xext, "XShapeCombineMask", None, [P, L, I, I, I, L, I]),
+    (xdamage, "XDamageQueryExtension", I, [P, ctypes.POINTER(I), ctypes.POINTER(I)]),
+    (xdamage, "XDamageCreate", L, [P, L, I]),
+    (xdamage, "XDamageSubtract", None, [P, L, L, L]),
+    (xinerama, "XineramaQueryScreens", ctypes.POINTER(XineramaScreenInfo), [P, ctypes.POINTER(I)]),
 ]:
     getattr(lib, name).restype = res
     getattr(lib, name).argtypes = args
@@ -184,31 +266,72 @@ class X:
         b = 2 * a.border_width
         return pixmap, a.width + b, a.height + b, xrender.XRenderFindVisualFormat(self.dpy, a.visual)
 
-    def shrink(self, pixmap, width, height, fmt, scale=SCALE):
-        """A new pixmap (32 bits), `scale` times the size: (pixmap, width,
-        height). Halved until less than half is left to go: in one go only
-        every fourth pixel would count, and text turned to dots."""
-        want = max(1, round(width * scale)), max(1, round(height * scale))
+    def shrink(self, pixmap, width, height, fmt, scale):
+        """A new pixmap (32 bits), `scale` times the size: (pixmap, width, height)."""
+        return self.resize(pixmap, width, height, fmt, (max(1, round(width * scale)), max(1, round(height * scale))))
+
+    def resize(self, pixmap, width, height, fmt, want):
+        """The same at the size `want`. By half (or twice) at a time: shrunk in
+        one go only every fourth pixel would count, and text turned to dots."""
         argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
-        attributes = PictureAttributes(repeat=REPEAT_PAD)   # no see-through edge
         first, size = pixmap, (width, height)
         while size != want or pixmap == first:
-            to = tuple(max(w, math.ceil(s / 2)) for w, s in zip(want, size))
+            to = tuple(min(max(w, math.ceil(s / 2)), 2 * s) for w, s in zip(want, size))
             small = x11.XCreatePixmap(self.dpy, self.root, *to, 32)
-            src = xrender.XRenderCreatePicture(self.dpy, pixmap, fmt, CP_REPEAT, ctypes.byref(attributes))
-            dst = xrender.XRenderCreatePicture(self.dpy, small, argb, 0, None)
-            t = XTransform()
-            for i, ratio in enumerate((size[0] / to[0], size[1] / to[1], 1)):
-                t.matrix[i][i] = round(ratio * 65536)
-            xrender.XRenderSetPictureTransform(self.dpy, src, ctypes.byref(t))
-            xrender.XRenderSetPictureFilter(self.dpy, src, b"bilinear", None, 0)
-            xrender.XRenderComposite(self.dpy, OP_SRC, src, 0, dst, 0, 0, 0, 0, 0, 0, *to)
+            src, dst = self.picture(pixmap, fmt), self.picture(small, argb)
+            self.draw(OP_SRC, src, size, dst, (0, 0, *to))
             for p in (src, dst):
                 xrender.XRenderFreePicture(self.dpy, p)
             if pixmap != first:
                 x11.XFreePixmap(self.dpy, pixmap)
             pixmap, size, fmt = small, to, argb
         return pixmap, *size
+
+    def picture(self, drawable, fmt):
+        """What XRender draws from or into; no see-through edge when it is resized."""
+        return xrender.XRenderCreatePicture(self.dpy, drawable, fmt, CP_REPEAT,
+                                            ctypes.byref(PictureAttributes(repeat=REPEAT_PAD)))
+
+    def draw(self, op, src, size, dst, box, mask=0):
+        """A picture of this size, resized into a box (x, y, width, height)."""
+        t = XTransform()
+        for i, ratio in enumerate((size[0] / box[2], size[1] / box[3], 1)):
+            t.matrix[i][i] = round(ratio * 65536)
+        xrender.XRenderSetPictureTransform(self.dpy, src, ctypes.byref(t))
+        xrender.XRenderSetPictureFilter(self.dpy, src, b"bilinear", None, 0)
+        xrender.XRenderComposite(self.dpy, op, src, mask, dst, 0, 0, 0, 0, *box)
+
+    def workspace(self):
+        return min((self.numbers(self.root, self.atom("_NET_CURRENT_DESKTOP"), XA_CARDINAL) or [0])[0], COUNT - 1)
+
+    def windows(self):
+        """Every window on a workspace, the lowest first: (window, its
+        workspace, its attributes). Not the hidden drop-down terminal."""
+        managed = set(self.numbers(self.root, self.atom("_NET_CLIENT_LIST"), XA_WINDOW))
+        for w in children(self):
+            on = self.numbers(w, self.atom("_NET_WM_DESKTOP"), XA_CARDINAL)
+            a = self.attributes(w)
+            if w in managed and on and on[0] < COUNT and a:
+                yield w, on[0], a
+
+    def wallpaper(self):
+        """(pixmap, width, height, picture format); None without one."""
+        root = self.numbers(self.root, self.atom("_XROOTPMAP_ID"), XA_PIXMAP)
+        r, gx, gy, w, h, b, depth = L(), I(), I(), U(), U(), U(), U()
+        a = self.attributes(self.root)
+        if (root and x11.XGetGeometry(self.dpy, root[0], *map(ctypes.byref, (r, gx, gy, w, h, b, depth)))
+                and depth.value == a.depth):
+            return root[0], w.value, h.value, xrender.XRenderFindVisualFormat(self.dpy, a.visual)
+        return None
+
+    def view(self):
+        """What xmonad wants shown: 1 the windows, 2 the ring."""
+        return (self.numbers(self.root, self.atom("_XM_OVERVIEW"), XA_CARDINAL) or [1])[0]
+
+
+def outside(a):
+    """A window's place, border included."""
+    return a.x, a.y, a.width + 2 * a.border_width, a.height + 2 * a.border_width
 
 
 # --- watch: the last picture of every hidden window --------------------------
@@ -242,7 +365,7 @@ class Watcher(X):
         if w not in self.pictures:
             return
         self.failed()   # an older one: the overview, gone just before, cost the next window its picture
-        pixmap, width, height = small = self.shrink(*self.pictures[w])
+        pixmap, width, height = small = self.shrink(*self.pictures[w], KEPT)
         self.release(w)
         if self.failed():
             return
@@ -325,38 +448,22 @@ def program(x, w):
     return name[:1].upper() + name[1:] or "_"
 
 
-def look():
+def look(x):
     """(current workspace, [windows of each: ((x, y, width, height), picture
     or None, program)], lowest first, the wallpaper or None)"""
-    x = X()
-    current = (x.numbers(x.root, x.atom("_NET_CURRENT_DESKTOP"), XA_CARDINAL) or [0])[0]
-    managed = set(x.numbers(x.root, x.atom("_NET_CLIENT_LIST"), XA_WINDOW))
-    desktop = x.atom("_NET_WM_DESKTOP")
     spaces = [[] for _ in range(COUNT)]
-    for w in children(x):
-        on = x.numbers(w, desktop, XA_CARDINAL)
-        a = x.attributes(w)
-        if w not in managed or not on or on[0] >= COUNT or not a:   # the hidden drop-down terminal too
-            continue
-        picture = x.picture_of(w)
+    for w, on, a in x.windows():
+        picture, box = x.picture_of(w), outside(a)
         if picture:
-            small = x.shrink(*picture)
+            small = x.shrink(*picture, SCALE)
         else:
             small = x.numbers(w, x.thumb, XA_PIXMAP)
-        b = 2 * a.border_width
-        spaces[on[0]].append(((a.x, a.y, a.width + b, a.height + b),
-                              image(x, *small) if len(small) == 3 else None, program(x, w)))
-    wallpaper = None
-    root = x.numbers(x.root, x.atom("_XROOTPMAP_ID"), XA_PIXMAP)
-    if root:
-        r, gx, gy, w, h, b, depth = L(), I(), I(), U(), U(), U(), U()
-        a = x.attributes(x.root)
-        if (x11.XGetGeometry(x.dpy, root[0], *map(ctypes.byref, (r, gx, gy, w, h, b, depth)))
-                and depth.value == a.depth):
-            fmt = xrender.XRenderFindVisualFormat(x.dpy, a.visual)
-            wallpaper = image(x, *x.shrink(root[0], w.value, h.value, fmt))
-    x11.XCloseDisplay(x.dpy)
-    return min(current, COUNT - 1), spaces, wallpaper
+            if len(small) == 3:   # kept larger, for the windows' view
+                small = x.shrink(*small, xrender.XRenderFindStandardFormat(x.dpy, ARGB32),
+                                 min(1, box[2] * SCALE / small[1]))
+        spaces[on].append((box, image(x, *small) if len(small) == 3 else None, program(x, w)))
+    paper = x.wallpaper()
+    return x.workspace(), spaces, image(x, *x.shrink(*paper, SCALE)) if paper else None
 
 
 def step(first, slot, by):
@@ -406,14 +513,399 @@ def command(first, slot, current):
     return "pure ()" if i == current else f'windows $ W.view "{i + 1}"'
 
 
-CSS = b"""
-window  { background: rgba(0, 0, 0, 0.65); border: 2px solid #5e5086; }   /* glass: picom blurs behind */
-"""
 def rgb(colour):   # "#rrggbb" as cairo takes it; written so for install.sh's THEME
     return tuple(int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5))
 
 
 WHITE, GREY, PURPLE, FOCUS = (1, 1, 1), (0.4, 0.4, 0.4), rgb("#5e5086"), rgb("#c678dd")
+PLAIN = (0.16, 0.13, 0.23)       # a window without a picture
+
+
+# --- the windows' view -----------------------------------------------------------
+
+def beside(sizes, room):
+    """Where windows of these sizes go in `room` (x, y, width, height), all by
+    one scale: beside each other in as many rows as leave them largest, but
+    another row only for a good tenth more. [(x, y, width, height)]"""
+    total, best = sum(w for w, _ in sizes), (0, [])
+    for count in range(1, len(sizes) + 1):
+        rows, before = [[] for _ in range(count)], 0
+        for i, (w, _) in enumerate(sizes):
+            rows[min(count - 1, int((before + w / 2) / total * count))].append(i)
+            before += w
+        rows = [r for r in rows if r]
+        tall = sum(max(sizes[i][1] for i in r) for r in rows)
+        scale = min([LARGEST, (room[3] - GAP * (len(rows) - 1)) / tall]
+                    + [(room[2] - GAP * (len(r) - 1)) / sum(sizes[i][0] for i in r) for r in rows])
+        if scale > best[0] * 1.1:
+            best = scale, rows
+    scale, rows = best
+    out = [None] * len(sizes)
+    y = room[1] + (room[3] - scale * sum(max(sizes[i][1] for i in r) for r in rows) - GAP * (len(rows) - 1)) / 2
+    for r in rows:
+        high = scale * max(sizes[i][1] for i in r)
+        x = room[0] + (room[2] - scale * sum(sizes[i][0] for i in r) - GAP * (len(r) - 1)) / 2
+        for i in r:
+            w, h = (scale * side for side in sizes[i])
+            out[i] = x, y + (high - h) / 2, w, h
+            x += w + GAP
+        y += high + GAP
+    return out
+
+
+class Pane:
+    """A window in the view. levels: its picture, half of it, a quarter, ...
+    ([(XRender picture, its size)]): it is drawn from the one just large enough."""
+    def __init__(self, window, attributes):
+        self.id, self.box, self.shown = window, outside(attributes), attributes.map_state == IS_VIEWABLE
+        self.border = attributes.border_width
+        self.spot = self.at = self.box
+        self.levels, self.damage, self.stale = [], None, True
+
+
+class Spread(X):
+    def __init__(self):
+        super().__init__()
+        self.toggle, self.go = self.atom("_XM_TOGGLE"), self.atom("_XM_JUMP_GO")
+        self.win = x11.XCreateSimpleWindow(self.dpy, self.root, 0, 0, 1, 1, 0, 0, 0)   # not shown yet
+        x11.XSelectInput(self.dpy, self.win, INPUT | PROPERTY_CHANGE)
+        x11.XSelectInput(self.dpy, self.root, PROPERTY_CHANGE)
+        self.done = self.changed = False
+        self.t, self.start, self.goal, self.since = 0, 0, 0, 0   # 0: in their places, 1: beside each other
+
+    def run(self):
+        ready = time.monotonic() + TWICE / 1000
+        mine = self.atom("_XM_SPREAD")
+        open_one = x11.XGetSelectionOwner(self.dpy, mine)
+        if open_one:   # started again: closes it, as xmonad's mark does (an xmonad from before Alt+Q only starts this)
+            x11.XChangeProperty(self.dpy, open_one, self.toggle, XA_CARDINAL, 32, 0, (L * 1)(1), 1)
+            x11.XCloseDisplay(self.dpy)
+            return
+        if self.view() == 2:
+            return
+        x11.XSetSelectionOwner(self.dpy, mine, self.win, 0)   # so xmonad finds it, till this program ends
+        self.space = self.workspace()
+        # from left to right as they stand; behind each other: as Alt+Tab takes them
+        order = self.numbers(self.root, self.atom("_NET_CLIENT_LIST"), XA_WINDOW)
+        self.panes = sorted((Pane(w, a) for w, on, a in self.windows() if on == self.space),
+                            key=lambda p: (p.box[0] + p.box[2] / 2, p.box[1] + p.box[3] / 2, order.index(p.id)))
+        if not self.panes:
+            x11.XCloseDisplay(self.dpy)
+            restart([])
+        self.focused = (self.numbers(self.root, self.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW) or [0])[0]
+        self.chosen = next((p for p in self.panes if p.id == self.focused), self.panes[0])
+        self.prepare()
+        while (left := ready - time.monotonic()) > 0:   # a second tap?
+            ev = self.event(left)
+            if ev and ev.type == PROPERTY_NOTIFY and (self.view() == 2 or ev.property.atom == self.toggle):
+                return
+            if ev and ev.type == self.damaged:   # looked at, or X tells of no more of them
+                self.handle(ev)
+        if self.view() == 2 or self.workspace() != self.space:
+            return
+        self.show()
+        self.loop()
+        x11.XUnmapWindow(self.dpy, self.win)
+        x11.XCloseDisplay(self.dpy)
+
+    def event(self, timeout):
+        """X's next event; None if none comes in time (None: wait for it)."""
+        if not x11.XPending(self.dpy):
+            select.select([x11.XConnectionNumber(self.dpy)], [], [], timeout)
+            if not x11.XPending(self.dpy):
+                return None
+        ev = XEvent()
+        x11.XNextEvent(self.dpy, ctypes.byref(ev))
+        return ev
+
+    def area(self):
+        """The part of the windows' monitor the bar leaves: (x, y, width, height)."""
+        n = I()
+        screens = xinerama.XineramaQueryScreens(self.dpy, ctypes.byref(n))
+        root = self.attributes(self.root)
+        monitors = [(s.x, s.y, s.width, s.height) for s in screens[:n.value]] if screens else []
+        x, y, w, h = self.chosen.box
+        at = x + w // 2, y + h // 2
+        mx, my, mw, mh = next((m for m in monitors if m[0] <= at[0] < m[0] + m[2] and m[1] <= at[1] < m[1] + m[3]),
+                              (0, 0, root.width, root.height))
+        top, bottom = my, my + mh
+        for d in self.of_type("DOCK"):
+            x, y, w, h = outside(self.attributes(d))
+            if mx <= x + w // 2 < mx + mw and my <= y + h // 2 < my + mh:
+                if y + h // 2 < my + mh // 2:
+                    top = max(top, y + h)
+                else:
+                    bottom = min(bottom, y)
+        return mx, top, mw, bottom - top
+
+    def of_type(self, kind):
+        """The windows of a type that are shown, the lowest first."""
+        prop, kind = self.atom("_NET_WM_WINDOW_TYPE"), self.atom("_NET_WM_WINDOW_TYPE_" + kind)
+        for w in children(self):
+            if kind in self.numbers(w, prop, XA_ATOM):
+                a = self.attributes(w)
+                if a and a.map_state == IS_VIEWABLE:
+                    yield w
+
+    def prepare(self):
+        """All that needn't wait: the window, what is behind, where they go."""
+        ax, ay, w, h = self.room = self.area()
+        aside, above = round(w * 0.04), round(h * 0.06)
+        for p, spot in zip(self.panes, beside([p.box[2:] for p in self.panes],
+                                              (ax + aside, ay + above, w - 2 * aside, h - 2 * above))):
+            p.spot = spot
+        root = self.attributes(self.root)
+        fmt = xrender.XRenderFindVisualFormat(self.dpy, root.visual)
+
+        def canvas():
+            pixmap = x11.XCreatePixmap(self.dpy, self.root, w, h, root.depth)
+            return pixmap, self.picture(pixmap, fmt)
+        self.back, self.canvas = canvas()   # drawn here, shown whole
+        _, self.sharp = canvas()            # the wallpaper as it is, and blurred
+        _, self.blurred = canvas()
+        paper = self.wallpaper()
+        for dst, shade in ((self.sharp, 0), (self.blurred, SHADE)):
+            self.fill(dst, (0, 0, 0), 1, (0, 0, w, h), OP_SRC)
+            if paper:
+                pixmap, pw, ph, pf = paper
+                if shade:
+                    small = self.shrink(*paper, 1 / BLUR)
+                    argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
+                    pixmap, pf = self.resize(*small, argb, (pw, ph))[0], argb
+                src = self.picture(pixmap, pf)
+                xrender.XRenderComposite(self.dpy, OP_SRC, src, 0, dst, ax, ay, 0, 0, 0, 0, w, h)
+                xrender.XRenderFreePicture(self.dpy, src)
+            self.fill(dst, (0, 0, 0), shade, (0, 0, w, h))
+        base = I()
+        damage = xdamage.XDamageQueryExtension(self.dpy, ctypes.byref(base), ctypes.byref(I()))
+        self.damaged = base.value if damage else -1
+        for p in self.panes:
+            self.levels(p, max(p.spot[2] / p.box[2], 0.01))
+            if damage and p.shown:
+                p.damage = xdamage.XDamageCreate(self.dpy, p.id, 3)   # 3: once, till it is looked at
+        self.window = self.picture(self.win, fmt)
+        x11.XSetClassHint(self.dpy, self.win, ctypes.byref(XClassHint(b"xm-spread", b"xm-spread")))
+        x11.XStoreName(self.dpy, self.win, b"Windows")
+        x11.XMoveResizeWindow(self.dpy, self.win, ax, ay, w, h)
+
+    def levels(self, p, scale):
+        """Its picture and the halves of it down to about this scale."""
+        argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
+        got = self.picture_of(p.id)
+        if not got:
+            kept = self.numbers(p.id, self.thumb, XA_PIXMAP)
+            if len(kept) != 3:
+                return
+            got = (*kept, argb)
+        pixmap, w, h, fmt = got
+        p.levels = [(self.picture(pixmap, fmt), (w, h))]
+        while w / 2 >= p.box[2] * scale and h >= 2:
+            w, h = math.ceil(w / 2), math.ceil(h / 2)
+            half = x11.XCreatePixmap(self.dpy, self.root, w, h, 32)
+            p.levels.append((self.picture(half, argb), (w, h)))
+
+    def refresh(self, p):
+        """The halves anew: the window drew something."""
+        for (big, size), (half, to) in zip(p.levels, p.levels[1:]):
+            self.draw(OP_SRC, big, size, half, (0, 0, *to))
+        p.stale = False
+
+    def fill(self, dst, colour, alpha, box, op=OP_OVER):
+        c = XRenderColor(*(round(65535 * alpha * part) for part in (*colour, 1)))
+        xrender.XRenderFillRectangle(self.dpy, op, dst, ctypes.byref(c), *box)
+
+    def show(self):
+        self.places()
+        self.paint()
+        # the first picture is there before the window is: what was on screen
+        a = XSetWindowAttributes(background_pixmap=self.back, override_redirect=1)
+        x11.XChangeWindowAttributes(self.dpy, self.win, 1 << 0 | 1 << 9, ctypes.byref(a))
+        popups = list(self.of_type("NOTIFICATION"))
+        if popups:   # they stay above
+            x11.XRestackWindows(self.dpy, (L * 2)(popups[0], self.win), 2)
+            x11.XMapWindow(self.dpy, self.win)
+        else:
+            x11.XMapRaised(self.dpy, self.win)
+        self.move(1)
+
+    def move(self, goal):
+        """To beside each other (1), or back to their places (0), from
+        wherever they are. On the way back the mouse is the windows' again:
+        now, not once this is gone, when the one it is over would take the
+        focus from the one you picked."""
+        self.start, self.goal, self.since = self.t, goal, time.monotonic()
+        if goal:
+            xext.XShapeCombineMask(self.dpy, self.win, 2, 0, 0, 0, 0)
+            x11.XSync(self.dpy, 0)
+            x11.XSetInputFocus(self.dpy, self.win, 1, 0)
+        else:
+            xext.XShapeCombineRectangles(self.dpy, self.win, 2, 0, 0, None, 0, 0, 0)
+
+    def back_to(self, p):
+        """All go back; xmonad gives this one the focus, and shows it if it
+        was hidden behind others (jumpZoom's second half)."""
+        self.move(0)
+        if p:
+            self.focused = p.id
+            x11.XChangeProperty(self.dpy, p.id, self.go, XA_CARDINAL, 32, 0, (L * 1)(1), 1)
+
+    def loop(self):
+        due = time.monotonic()
+        while not self.done:
+            now = time.monotonic()
+            moving = self.t != self.goal
+            if (moving or self.changed) and now >= due:
+                due = now + (1 / 60 if moving else 1 / 30)
+                self.frame(now)
+            else:
+                ev = self.event(due - now if moving or self.changed else None)
+                if ev:
+                    self.handle(ev)
+
+    def frame(self, now):
+        """Fast at first, then slower."""
+        passed = min(1, (now - self.since) / MOVE)
+        self.t = self.goal if passed == 1 else self.goal + (self.start - self.goal) * (1 - passed) ** 3
+        if self.goal == 0:
+            if self.workspace() != self.space:   # gone from here
+                self.done = True
+                return
+            self.places()
+        self.changed = False
+        self.paint()
+        w, h = self.room[2:]
+        xrender.XRenderComposite(self.dpy, OP_SRC, self.canvas, 0, self.window, 0, 0, 0, 0, 0, 0, w, h)
+        x11.XSync(self.dpy, 0)   # not ahead of the graphics card
+        self.done = self.goal == self.t == 0
+
+    def places(self):
+        """Where the windows are by now: the picked one may have come out from
+        behind the others, or changed places."""
+        stack = {w: n for n, w in enumerate(children(self))}
+        for p in list(self.panes):
+            a = self.attributes(p.id)
+            if a:
+                p.box, p.shown = outside(a), a.map_state == IS_VIEWABLE
+            else:
+                self.panes.remove(p)
+        self.panes_up = sorted(self.panes, key=lambda p: (p.shown, stack.get(p.id, 0)))
+
+    def paint(self):
+        """As far as they are on their way (self.t)."""
+        t, (ax, ay, w, h) = self.t, self.room
+        xrender.XRenderComposite(self.dpy, OP_SRC, self.sharp, 0, self.canvas, 0, 0, 0, 0, 0, 0, w, h)
+        self.see_through(t, lambda mask: xrender.XRenderComposite(
+            self.dpy, OP_OVER, self.blurred, mask, self.canvas, 0, 0, 0, 0, 0, 0, w, h))
+        for p in self.panes_up:
+            if p.stale:
+                self.refresh(p)
+            left, top, right, bottom = (round(a + (b - a) * t) for a, b in zip(edges(p.box), edges(p.spot)))
+            p.at = box = left - ax, top - ay, max(1, right - left), max(1, bottom - top)
+            # behind others: not through a see-through one while they stand in their places
+            solid = 1 if p.shown else min(1, t * 4)
+            if p.levels:
+                fits = [level for level in p.levels if level[1][0] >= box[2]] or p.levels[:1]
+                self.see_through(solid, lambda mask, b=box, f=fits[-1]: self.draw(
+                    OP_OVER, f[0], f[1], self.canvas, b, mask))
+            else:
+                self.fill(self.canvas, PLAIN, solid, box)
+            # over the window's own border too: the focused one's is as bright as the picked one's
+            out, colour = (3, FOCUS) if p is self.chosen else (1, PURPLE)
+            line = out + math.ceil(p.border * box[2] / p.box[2])
+            x, y, bw, bh = box[0] - out, box[1] - out, box[2] + 2 * out, box[3] + 2 * out
+            for side in ((x, y, bw, line), (x, y + bh - line, bw, line),
+                         (x, y + line, line, bh - 2 * line), (x + bw - line, y + line, line, bh - 2 * line)):
+                self.fill(self.canvas, colour, t, side)
+
+    def see_through(self, alpha, draw):
+        """Draws with a mask of this opacity."""
+        if alpha <= 0:
+            return
+        mask = 0
+        if alpha < 1:
+            mask = xrender.XRenderCreateSolidFill(self.dpy, ctypes.byref(XRenderColor(0, 0, 0, round(65535 * alpha))))
+        draw(mask)
+        if mask:
+            xrender.XRenderFreePicture(self.dpy, mask)
+
+    def handle(self, ev):
+        going = self.goal == 0
+        if ev.type == self.damaged:
+            for p in self.panes:
+                if p.id == ev.property.window and p.damage:
+                    xdamage.XDamageSubtract(self.dpy, p.damage, 0, 0)
+                    p.stale = self.changed = True
+        elif ev.type == PROPERTY_NOTIFY and ev.property.window == self.win and ev.property.atom == self.toggle:
+            if going:        # Super as they go back: here again
+                self.move(1)
+            else:
+                self.back_to(self.window_of(self.focused))
+        elif going:
+            pass
+        elif ev.type == FOCUS_OUT:
+            # another window has it (Alt+Tab, a program that opened); not a key grab, nor the mouse's
+            if ev.focus.mode in (0, 3) and ev.focus.detail < 5:
+                self.back_to(None)
+        elif ev.type == KEY_PRESS:
+            self.key(x11.XLookupKeysym(ctypes.byref(ev.input), 0))
+        elif ev.type == MOTION:
+            self.choose(self.under(ev.input))
+        elif ev.type == BUTTON_PRESS and ev.input.code in (4, 5, 6, 7):
+            self.step(1 if ev.input.code in (5, 7) else -1)
+        elif ev.type == BUTTON_RELEASE and ev.input.code == 1:
+            self.back_to(self.under(ev.input) or self.window_of(self.focused))
+
+    def window_of(self, w):
+        return next((p for p in self.panes if p.id == w), None)
+
+    def under(self, e):
+        return next((p for p in self.panes if p.at[0] <= e.x < p.at[0] + p.at[2]
+                     and p.at[1] <= e.y < p.at[1] + p.at[3]), None)
+
+    def choose(self, p):
+        if p and p is not self.chosen:
+            self.chosen = p
+            self.changed = True
+
+    def step(self, by):
+        self.choose(self.panes[(self.panes.index(self.chosen) + by) % len(self.panes)])
+
+    def key(self, sym):
+        if sym in (0xff0d, 0xff8d, 0x20):                 # Return, KP_Enter, space
+            self.back_to(self.chosen)
+        elif sym == 0xff1b:                               # Escape
+            self.back_to(self.window_of(self.focused))
+        elif sym in (0xff51, 0xff96):                     # Left, KP_Left
+            self.step(-1)
+        elif sym in (0xff53, 0xff98):                     # Right, KP_Right
+            self.step(1)
+        elif sym in (0xff52, 0xff97, 0xff54, 0xff99):     # Up, Down: to the nearest one in that row
+            self.choose(above_or_below(self.panes, self.chosen, -1 if sym in (0xff52, 0xff97) else 1))
+
+
+def edges(box):
+    x, y, w, h = box
+    return x, y, x + w, y + h
+
+
+def above_or_below(panes, chosen, way):
+    """The nearest one in the row above (-1) or below (1), round from the last
+    row to the first; with one row the one before or after."""
+    def middle(p):
+        return round(p.spot[1] + p.spot[3] / 2)
+    rows = sorted({middle(p) for p in panes})
+    if len(rows) == 1:
+        return panes[(panes.index(chosen) + way) % len(panes)]
+    row = rows[(rows.index(middle(chosen)) + way) % len(rows)]
+    return min((p for p in panes if middle(p) == row),
+               key=lambda p: abs(p.spot[0] + p.spot[2] / 2 - chosen.spot[0] - chosen.spot[2] / 2))
+
+
+# --- the ring --------------------------------------------------------------------
+
+CSS = b"""
+window  { background: rgba(0, 0, 0, 0.65); border: 2px solid #5e5086; }   /* glass: picom blurs behind */
+"""
 LIGHT = (0.75, 0.72, 0.82)       # the programs' names and the command
 GAP, NUMBER, PROMPT = 22, 26, 34   # pixels between two tiles; the line above each; the prompt's under them
 LETTERS = 14                     # their size
@@ -427,13 +919,18 @@ def glass(win):
         win.set_visual(visual)
 
 
-def main():
+def ring_view():
     lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), NAME + ".lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return   # tapped twice while it loads: one is enough
-    current, spaces, wallpaper = look()
+    for _ in range(10):   # the one before may still be on its way out (~40 ms after its window)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            time.sleep(0.03)
+    else:
+        return   # tapped again while it loads: one is enough
+    x = X()      # stays open, for view()
+    current, spaces, wallpaper = look(x)
 
     warnings.simplefilter("ignore", DeprecationWarning)   # get_active_window: GTK 3's only way
     import cairo
@@ -493,7 +990,7 @@ def main():
                 cr.set_source_surface(picture, 0, 0)
                 cr.paint()
             else:
-                cr.set_source_rgb(0.16, 0.13, 0.23)
+                cr.set_source_rgb(*PLAIN)
                 cr.paint()
                 font(cr, 13 / SCALE)
                 cr.set_source_rgb(*WHITE)
@@ -655,12 +1152,13 @@ def main():
     def tapped(_w, e):
         """Super again: xmonad marks the window _XM_TOGGLE, or _XM_BROUGHT if
         it is hidden already, with the workspace just left. Going away by then,
-        it opens anew once it is gone (those taps did nothing)."""
+        what the taps ask for opens once it is gone (they did nothing). Not
+        going at the second of two: the first opened it, on an empty workspace."""
         nonlocal again
         name = e.atom.name()
         if name == "_XM_BROUGHT" or (name == "_XM_TOGGLE" and (closing or leaving)):
             again = True
-        elif name == "_XM_TOGGLE":
+        elif name == "_XM_TOGGLE" and x.view() != 2:
             close()
 
     def go(i):
@@ -720,13 +1218,20 @@ def main():
     win.destroy()
     display.sync()
     if again:   # the lock goes with this program
-        os.execv(os.path.abspath(__file__), [NAME])
+        restart([] if x.view() == 2 else ["windows"])
+    x11.XDeleteProperty(x.dpy, x.root, x.atom("_XM_OVERVIEW"))   # read: not for one started by hand later
+
+
+def restart(args):
+    os.execv(os.path.abspath(__file__), [NAME] + args)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["watch"]:
         Watcher().run()
+    elif sys.argv[1:] == ["windows"]:
+        Spread().run()
     elif not sys.argv[1:]:
-        main()
+        ring_view()
     else:
-        sys.exit(f"usage: {NAME} [watch]")
+        sys.exit(f"usage: {NAME} [windows | watch]")

@@ -5,7 +5,8 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 
 ## Keys
 - Alt = xmonad/system (windows, layouts, resize, workspaces); Super+letter = programs;
-  Super alone (a tap) = the overview of all workspaces.
+  Super alone (a tap) = this workspace's windows shrink to beside each other,
+  as Ubuntu's (no titles, no panel round them); two quick taps = all workspaces.
   Never mix Mod+Shift into the program scheme.
 - Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
   Alt+Space = window layout. Alt+/ = help window, Alt+Ctrl+/ = net panel, Alt+Ctrl+Z = night
@@ -26,7 +27,7 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   new window of ours) appears and disappears as programs do: frosted while it
   opens, a frost puff where it closed (xm-loading; the bar and tray, nearly
   black, open through such a puff too: frosted they were grey); the space it frees is
-  taken only once its puff is gone (closingSlot in xmonad.hs). Only glass windows (help,
+  taken only once its puff is gone (closingSlot in xmonad.hs). Super's windows shrink from their places and grow back. Only glass windows (help,
   net panel, night light, theme, workspaces) and the welcome/goodbye screens (xm-splash: a blur over the whole
   screen, like the lock) fade in and out instead. Hidden is not closed: a workspace
   switch or fullscreen video hiding something shows no effect either way
