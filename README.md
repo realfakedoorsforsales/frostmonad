@@ -431,7 +431,9 @@ replaced by a stub that only records what would have run.
   so a failure that doesn't happen again still has its name and error.
 - `git push` runs them first (`hooks/pre-push`, turned on by `install.sh`): it
   tests the commit being pushed in a temporary checkout and stops the push if a
-  test fails. Skip it once with `git push --no-verify`.
+  test fails. Only docs changed since the last commit that passed (`*.md`, `docs/`,
+  `LICENSE`, `VERSION`): it runs `test_static.py` alone, which reads them (~10 s, not
+  ~3 min). Skip it once with `git push --no-verify`.
 
 - On GitHub every push to `main` and every pull request runs them on a bare Ubuntu 26.04
   (`.github/workflows/tests.yml`), without the ones that time things

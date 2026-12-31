@@ -3,6 +3,9 @@
 # install.sh turns it on (git config core.hooksPath hooks).
 # Tests the commits being pushed, in a temporary checkout, so uncommitted
 # edits in this folder neither break nor rescue a push.
+# Only docs changed since the last commit that passed them all (its sha is kept
+# in ~/.cache/xm-tests/passed): only test_static.py, which reads them, ~10 s.
+# A line in the changelog took the ~3 min of all.
 # Skip once: git push --no-verify
 set -euo pipefail
 
@@ -32,15 +35,26 @@ for d in xmonad-config xmonad-cache build-cache xmonad-data keydump; do
 done
 trap 'cleanup; rm -rf "$XM_TEST_CACHE"' EXIT
 
+only_docs() { # commit; a passed one git no longer has: no
+  local passed
+  passed=$(cat "$shared/passed" 2>/dev/null) || return 1
+  # --no-renames: a script renamed to a .md is a script gone
+  git -C "$top" diff --quiet --no-renames "$passed" "$1" -- . \
+    ':(exclude)*.md' ':(exclude)docs' ':(exclude)LICENSE' ':(exclude)VERSION' 2>/dev/null
+}
+
 for sha in "${shas[@]}"; do
+  tests=() what="all, ~3 min"
+  if only_docs "$sha"; then tests=(static) what="only docs changed: test_static, ~10 s"; fi
   tree=$(mktemp -d "${TMPDIR:-/tmp}/xm-pre-push.XXXXXX")
   git -C "$top" worktree add --quiet --force --detach "$tree" "$sha"
-  echo "pre-push: testing $(git -C "$top" log -1 --format='%h %s' "$sha") (~20 s; skip once with --no-verify)" >&2
+  echo "pre-push: testing $(git -C "$top" log -1 --format='%h %s' "$sha") ($what; skip once with --no-verify)" >&2
   status=0
-  "$tree/tests/run" -v >&2 || status=$?   # -v: each test's name and result; log in ~/.cache/xm-tests/last-run.log
+  "$tree/tests/run" "${tests[@]}" -v >&2 || status=$?   # -v: each test's name and result; log in ~/.cache/xm-tests/last-run.log
   cleanup
   if (( status != 0 )); then
     echo "pre-push: tests failed, push stopped. Run tests/run to see why; git push --no-verify skips this once." >&2
     exit 1
   fi
+  if (( ${#tests[@]} == 0 )); then mkdir -p "$shared"; echo "$sha" >"$shared/passed"; fi
 done

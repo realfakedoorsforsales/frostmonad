@@ -315,32 +315,75 @@ class LiveRunner(unittest.TestCase):
 class PrePush(unittest.TestCase):
     """hooks/pre-push, in a throwaway repo whose tests/run only logs."""
 
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="xm-test-push-"))
+        self.addCleanup(shutil.rmtree, self.d)
+        self.log = self.d / "cache/log"   # what ran: the commit, the arguments
+        self.git("init", "-q")
+        self.result(0)
+        self.head = self.commit("one")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.d), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def result(self, code):
+        """What its tests/run ends with."""
+        run = self.d / "tests/run"
+        run.parent.mkdir(exist_ok=True)
+        run.write_text(f'#!/bin/sh\necho "$(git -C "$(dirname "$0")" rev-parse HEAD) $*" >>"{self.log}"\nexit {code}\n')
+        run.chmod(0o755)
+
+    def commit(self, message, **files):
+        for name, content in files.items():
+            (self.d / name).write_text(content)
+        self.git("add", ".", ":!cache")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def push(self, *refs):
+        """The hook, pushing these; what tests/run was called with."""
+        (self.d / "cache").mkdir(exist_ok=True)
+        self.log.write_text("")
+        refs = refs or ("heads/" + self.git("branch", "--show-current"),)
+        stdin = "".join(f"refs/{r} {self.git('rev-parse', r)} refs/{r} {'0' * 40}\n" for r in refs)
+        r = subprocess.run([str(REPO / "hooks/pre-push"), "origin", "url"], cwd=self.d, input=stdin,
+                           env={**os.environ, "XDG_CACHE_HOME": str(self.d / "cache")},
+                           capture_output=True, text=True, timeout=60)
+        self.stopped = r.returncode != 0
+        return self.log.read_text().splitlines()
+
     def test_each_commit_is_tested_once(self):
         """A branch and two annotated tags on one commit ran the tests three
         times (a tag's sha is its own, not its commit's)."""
-        d = Path(tempfile.mkdtemp(prefix="xm-test-push-"))
-        self.addCleanup(shutil.rmtree, d)
-        git = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout
-        log = d.parent / (d.name + ".log")
-        self.addCleanup(log.unlink, missing_ok=True)
-        (d / "tests").mkdir()
-        run = d / "tests/run"
-        run.write_text(f'#!/bin/sh\ngit -C "$(dirname "$0")" rev-parse HEAD >>"{log}"\n')
-        run.chmod(0o755)
-        git("init", "-q")
-        git("add", ".")
-        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
         for tag in ("v1", "review/x"):
-            git("-c", "user.name=t", "-c", "user.email=t@t", "tag", "-a", tag, "-m", tag)
-        head = git("rev-parse", "HEAD").strip()
-        zero = "0" * 40
-        stdin = "".join(f"refs/{r} {git('rev-parse', r).strip()} refs/{r} {zero}\n"
-                        for r in ("heads/" + git("branch", "--show-current").strip(), "tags/v1", "tags/review/x"))
-        env = {**os.environ, "XDG_CACHE_HOME": str(d / "cache")}
-        r = subprocess.run([str(REPO / "hooks/pre-push"), "origin", "url"], cwd=d, input=stdin,
-                           env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(log.read_text().split(), [head])
+            self.git("tag", "-a", tag, "-m", tag)
+        self.assertEqual(self.push("heads/" + self.git("branch", "--show-current"), "tags/v1", "tags/review/x"),
+                         [f"{self.head} -v"])
+        self.assertFalse(self.stopped)
+
+    def test_only_docs_changed_runs_only_what_reads_them(self):
+        """A line in the changelog ran them all, 3 min."""
+        docs = self.commit("docs", **{"CHANGELOG.md": "a line", "VERSION": "1.0.1"})
+        self.assertEqual(self.push(), [f"{docs} -v"], "nothing had passed yet")
+        docs = self.commit("more docs", **{"README.md": "a line"})
+        self.assertEqual(self.push(), [f"{docs} static -v"])
+        self.commit("a script", **{"script": "x"})
+        docs = self.commit("docs after it", **{"README.md": "two"})
+        self.assertEqual(self.push(), [f"{docs} -v"], "the script went untested")
+        self.git("mv", "script", "script.md")
+        gone = self.commit("a script renamed")
+        self.assertEqual(self.push(), [f"{gone} -v"])
+
+    def test_docs_after_a_failure_run_them_all(self):
+        self.push()
+        self.result(1)
+        self.commit("broken")
+        self.push()
+        self.assertTrue(self.stopped)
+        docs = self.commit("docs", **{"README.md": "a line"})
+        self.assertEqual(self.push(), [f"{docs} -v"])
+        self.assertTrue(self.stopped)
 
 
 class Bar(ScriptCase):
