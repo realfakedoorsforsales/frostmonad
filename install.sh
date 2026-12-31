@@ -594,7 +594,7 @@ check() {
     found=1
   done < <(system_files)
   echo ":: programs xmonad starts (Alt+Q or a new login brings them back)"
-  for p in xm-events xm-xwatch xm-loading xm-overview xm-gestures xm-wifi-agent \
+  for p in xm-events xm-xwatch xm-loading xm-overview xm-gestures xm-wifi-agent xm-picom \
            picom dunst xss-lock xmobar trayer copyq udiskie; do
     if ! pgrep -xu "$EUID" "$p" >/dev/null; then echo "   not running: $p"; found=1; fi
   done

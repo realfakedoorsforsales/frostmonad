@@ -764,9 +764,9 @@ myStartupHook :: X ()
 myStartupHook = do
   spawnOnce "xrdb -merge ~/.Xresources; xsetroot -cursor_name left_ptr"
   spawnOnce "autorandr --change >/dev/null 2>&1; xm-wallpaper restore; xm-nightlight restore"
-  -- in a virtual machine without OpenGL: with it the help window never showed
-  -- there. No frost or blur then, all else the same
-  spawnOnce "picom -b --config ~/.config/picom/picom.conf $(systemd-detect-virt -qv && echo --backend xrender)"
+  -- picom, and again if it crashes; every start and restart, so Alt+Q brings
+  -- it back too; a second copy sees the first (its lock) and exits
+  spawn "xm-picom"
   spawnOnce "dunst"
   -- every start and restart (Alt+Q), so a listener that died comes back: the
   -- bar's volume, mic, bell and power icon follow changes made elsewhere

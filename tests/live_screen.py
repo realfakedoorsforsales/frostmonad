@@ -5,7 +5,7 @@ drawing frames on your GPU, and the bar and tray as you see them.
 They work on two empty workspaces with their own stand-in windows, show two
 test pop-ups, switch the keyboard layout and back, open and close the help
 window (Alt+/) and the net panel (Alt+Ctrl+/), open a Terminator and a slow
-window (frosted while it loads); then they put back your workspace, layout
+window (frosted while it loads), crash picom once (it comes back); then they put back your workspace, layout
 and focus. Your wallpaper is left alone (its fade: XM_LIVE_WALLPAPER=1). Don't touch the
 keyboard or mouse while they run.
 """
@@ -15,6 +15,7 @@ import importlib.util
 import sys
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -166,6 +167,42 @@ class Live(unittest.TestCase):
         t.join()
         return frames
 
+    def see_through_strip(self):
+        """The bar and tray, on an empty workspace: 85% black over the wallpaper."""
+        self.go(self.ws_test)   # no windows: the bar shows, nothing casts a shadow
+        time.sleep(0.5)
+        find = lambda cls: self.s._run("xdotool", "search", "--classname", f"^{cls}$").stdout.split()
+        bars, trays = find("xmobar"), find("panel")
+        if not bars or not trays:
+            self.skipTest("bar or tray not running")
+        self.assertEqual(len(bars), 1, "an old bar is still under the new one")
+        bar = self.s.info(int(bars[0]))
+        tray = max((self.s.info(int(t)) for t in trays), key=lambda i: i["width"])
+        img = self.grab((0, 0, *self.size))
+        # row 0 is background in both (text and tray icons start lower); the
+        # 6 px margin above shows the wallpaper the strip should let through
+        y_bar, y_above = bar["y"], bar["y"] - 3
+        shade = 1 - 217 / 255                            # xmobarrc alpha: 85% black
+
+        def mean(x, y, n=12):
+            px = [img.getpixel((x + i, y))[:3] for i in range(n)]
+            return tuple(sum(c) / n for c in zip(*px))
+
+        def check(xs, what):
+            # 12 px averages: a textured wallpaper (pebbles) differs pixel by
+            # pixel between the bar's row and the row 3 px above it
+            off = []
+            for x in xs:
+                above, got = mean(x, y_above), mean(x, y_bar)
+                want = tuple(c * shade for c in above)
+                if not near(got, want, 8):
+                    off.append(f"x={x}: {tuple(map(round, got))}, expected ~{tuple(map(round, want))}")
+            # a stray span may still be text or an icon edge: most must match
+            self.assertLessEqual(len(off), len(xs) // 5, f"{what} is not 85% black over the wallpaper:\n"
+                                 + "\n".join(off[:8]))
+        check(range(bar["x"] + 20, tray["x"] - 22, 17), "bar")
+        check(range(tray["x"] + 2, tray["x"] + tray["width"] - 14, 6), "tray")
+
 
 class FullscreenFlash(Live):
     """The window behind a fullscreen video must not show for even a frame
@@ -245,39 +282,46 @@ class BarAndTray(Live):
     """See-through, and the tray the same shade as the bar: one strip."""
 
     def test_one_see_through_strip(self):
-        self.go(self.ws_test)   # no windows: the bar shows, nothing casts a shadow
-        time.sleep(0.5)
-        find = lambda cls: self.s._run("xdotool", "search", "--classname", f"^{cls}$").stdout.split()
-        bars, trays = find("xmobar"), find("panel")
-        if not bars or not trays:
-            self.skipTest("bar or tray not running")
-        self.assertEqual(len(bars), 1, "an old bar is still under the new one")
-        bar = self.s.info(int(bars[0]))
-        tray = max((self.s.info(int(t)) for t in trays), key=lambda i: i["width"])
-        img = self.grab((0, 0, *self.size))
-        # row 0 is background in both (text and tray icons start lower); the
-        # 6 px margin above shows the wallpaper the strip should let through
-        y_bar, y_above = bar["y"], bar["y"] - 3
-        shade = 1 - 217 / 255                            # xmobarrc alpha: 85% black
+        self.see_through_strip()
 
-        def mean(x, y, n=12):
-            px = [img.getpixel((x + i, y))[:3] for i in range(n)]
-            return tuple(sum(c) / n for c in zip(*px))
 
-        def check(xs, what):
-            # 12 px averages: a textured wallpaper (pebbles) differs pixel by
-            # pixel between the bar's row and the row 3 px above it
-            off = []
-            for x in xs:
-                above, got = mean(x, y_above), mean(x, y_bar)
-                want = tuple(c * shade for c in above)
-                if not near(got, want, 8):
-                    off.append(f"x={x}: {tuple(map(round, got))}, expected ~{tuple(map(round, want))}")
-            # a stray span may still be text or an icon edge: most must match
-            self.assertLessEqual(len(off), len(xs) // 5, f"{what} is not 85% black over the wallpaper:\n"
-                                 + "\n".join(off[:8]))
-        check(range(bar["x"] + 20, tray["x"] - 22, 17), "bar")
-        check(range(tray["x"] + 2, tray["x"] + tray["width"] - 14, 6), "tray")
+class PicomComesBack(Live):
+    """picom crashed on purpose: xm-picom starts it again, and says so."""
+
+    def picoms(self):
+        return [int(p) for p in subprocess.run(["pgrep", "-xu", str(os.getuid()), "picom"],
+                                               capture_output=True, text=True).stdout.split()
+                if f"DISPLAY={self.s.display}".encode() in Path(f"/proc/{p}/environ").read_bytes().split(b"\0")]
+
+    def parent(self, pid):
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat[stat.rindex(")") + 2:].split()[1])
+
+    def never_without(self):
+        if not self.picoms():
+            subprocess.Popen(["xm-picom"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_a_crash_and_the_effects_are_back(self):
+        (old,) = self.picoms()
+        script = self.parent(old)
+        if Path(f"/proc/{script}/comm").read_text().strip() != "xm-picom":
+            self.skipTest("picom isn't under xm-picom yet: press Alt+Q")
+        self.addCleanup(self.never_without)
+        # 1: the kernel leaves out the core, and with it Ubuntu's crash report
+        subprocess.run(["prlimit", f"--pid={old}", "--core=1:1"], check=True)
+        displayed = lambda: int(subprocess.run(["dunstctl", "count", "displayed"], capture_output=True, text=True).stdout)
+        paused = subprocess.run(["dunstctl", "get-pause-level"], capture_output=True, text=True).stdout.strip() not in ("", "0")
+        before = displayed()
+        start = time.monotonic()
+        os.kill(old, signal.SIGABRT)
+        (new,) = wait_for(lambda: [p for p in self.picoms() if p != old], 10, what="picom to come back")
+        print(f"\n  picom back after {time.monotonic() - start:.1f} s")
+        if not paused:   # do not disturb: none shows
+            wait_for(lambda: displayed() > before, 3, what="the pop-up that says so")
+        self.assertEqual(self.parent(new), script, "started by something else")
+        time.sleep(2)   # its first frames are the wallpaper alone
+        self.assertEqual(self.picoms(), [new])
+        self.see_through_strip()
 
 
 class ClaudePopups(Live):

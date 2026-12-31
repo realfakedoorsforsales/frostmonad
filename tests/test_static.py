@@ -351,7 +351,8 @@ class ChosenSettings(unittest.TestCase):
         self.assertEqual(setting("no-ewmh-fullscreen"), "true")     # Claude/Terminator keep shadows
         self.assertEqual(setting("vsync"), "true")
         # in a virtual machine the help window never showed with OpenGL (tried in QEMU)
-        self.assertIn("$(systemd-detect-virt -qv && echo --backend xrender)", xmonad_source())
+        self.assertIn("if systemd-detect-virt -qv; then args+=(--backend xrender); fi", text("xmonad/bin/xm-picom"))
+        self.assertIn('\n  spawn "xm-picom"\n', xmonad_source())   # not spawnOnce: Alt+Q brings it back too
         no_shadow = re.findall(r'\{ match = "(.*?)"; shadow = false; \}', conf)
         self.assertTrue(any(m.startswith("argb && (window_type = 'popup_menu'") for m in no_shadow))   # menus' own shadow only
         self.assertIn("window_type = 'dock'", no_shadow)              # no shadow under the bar

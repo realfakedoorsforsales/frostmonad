@@ -396,6 +396,7 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-calendar`, `xm-battery` | clock and battery pop-ups; `xm-battery last-minute`: the countdown at 2% (started by `xm-events`) |
 | `xm-volume`, `xm-dnd`, `xm-power` on the bar | the bar shows properties of the root window (`_XM_VOL`, `_XM_MIC`, `_XM_DND`, `_XM_POWER`) that these set after every change, ours or (through `xm-events`) one made elsewhere |
 | `xm-claude` | starts Claude with its white tray icon (Super+C) |
+| `xm-picom` | runs picom and starts it again if it crashes, with a pop-up; three crashes in a minute and it stays off till Alt+Q; not when it is told to quit |
 | `xm-transmission` | starts Transmission without the graphics card, or brings its window back; `--icon` (started by xmonad with its window) is its tray icon, which Ubuntu's build lacks, and marks the window so that Alt+Shift+C only hides it |
 | `xm-nvrun` | run a program on the NVIDIA card (`xm-nvrun PROGRAM`) |
 | `xm-wifi-agent` | Wi-Fi password agent for NetworkManager (zenity dialog, no icon) |
@@ -473,7 +474,7 @@ replaced by a stub that only records what would have run.
 tests/run --live
 ```
 
-Opt-in, ~75 s, never run by `tests/run` or the push hook. They check what only your
+Opt-in, ~80 s, never run by `tests/run` or the push hook. They check what only your
 GPU and picom can show, and ask before starting (press Enter). A pop-up then stays up
 with the time your settings are back (a new time if the checks run late), and another
 says when they are. Don't touch the keyboard or mouse meanwhile; Ctrl+C ends the check
@@ -489,6 +490,7 @@ fewer than two empty workspaces, one wallpaper).
 | no flash behind a fullscreen video | on two empty workspaces, a magenta window behind a fullscreen dark-green one; switches between them 5 times; then the bar must come back and stay |
 | smooth wallpaper fade (only with `XM_LIVE_WALLPAPER=1`: your wallpaper changes only when you change it) | the next wallpaper fades in (at least 15 frames, no stall over 70 ms, the bar still running after), then yours fades back |
 | bar and tray: one see-through strip | reads the bar's top row: 85% black over the wallpaper, the tray the same |
+| picom comes back | picom is crashed on purpose: no blur, shadows or see-through bar for a moment, then a pop-up says it is back, and the bar is see-through again (no crash report is left) |
 | Claude pop-ups stay | two test pop-ups: another app's closes after 2 s, Claude's stays (then both close) |
 | keyboard layout (Super+Space) | with your real gb/by/ru (Xvfb has one layout): a tap flips between the two latest, Super held walks further back; XKB's own toggle is off; your layout is put back |
 | help window, net panel | Alt+/, then Alt+Ctrl+/: a tap opens each, on screen, in the theme's purples, on glass (the wallpaper blurred behind, not black), fading in with no empty bordered frame (also brought back from another workspace); it stays after letting go; the next tap fades it out |

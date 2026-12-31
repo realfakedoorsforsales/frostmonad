@@ -56,6 +56,7 @@ def pid_cpu(pids):
 
 
 XMOBAR, EVENTS = "^xmobar ", "/.local/bin/xm-events"   # the running copy, not the repo path
+PICOM = "/.local/bin/xm-picom"
 DRAWING = ("Xorg", "picom", "xmobar")
 
 
@@ -69,6 +70,9 @@ def at_rest(seconds=10):
     core}. Each its own 10 s took three times as long and said the same."""
     counters = {what: functools.partial(session_cpu, session_of(pid))
                 for what, pid in ((XMOBAR, pid_of(XMOBAR)), (EVENTS, pid_of(EVENTS))) if pid}
+    script = pid_of(PICOM)
+    if script:   # it alone: picom, in its session, is in "drawing"
+        counters[PICOM] = lambda: pid_cpu([script])
     pids = [p for p in drawing().values() if p]
     counters["drawing"] = lambda: pid_cpu(pids)
     before = {what: count() for what, count in counters.items()}
@@ -133,6 +137,9 @@ class Running(unittest.TestCase):
         share = self.share_of(EVENTS)
         print(f"\n  xm-events and xm-xwatch: {share:.1%} of a core")
         self.assertLess(share, EVENTS_BUDGET)
+
+    def test_running_xm_picom_only_waits(self):
+        self.assertLess(self.share_of(PICOM), 0.002, "it should sleep till picom ends")
 
 
 class NvidiaSleeps(unittest.TestCase):

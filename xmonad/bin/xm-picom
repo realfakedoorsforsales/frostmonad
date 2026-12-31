@@ -1,0 +1,43 @@
+#!/bin/bash
+# picom (frost, blur, shadows, fades, no tearing), started again if it crashes.
+# xmonad runs this at every start and restart (Alt+Q); a second one sees the
+# first's lock and exits.
+# picom 12.5 aborts now and then as a window goes that it doesn't know (seen
+# twice on 2026-12-31, "Assertion `false' failed" in ev_unmap_notify), and the
+# session went on without any of it till the next login. Not in the background
+# (-b): what it says before it goes is in the journal (journalctl --user -b,
+# or journalctl -b).
+# Only a crash brings it back: told to quit, or without a screen (log out), it
+# stays away. Three crashes in a minute: no more tries, till Alt+Q.
+set -u
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/xm-picom.lock"
+flock -n 9 || exit 0
+
+ICON=$'\U000F00B5'
+args=(--config "${XDG_CONFIG_HOME:-$HOME/.config}/picom/picom.conf")
+# in a virtual machine without OpenGL: with it the help window never showed
+# there. No frost or blur then, all else the same
+if systemd-detect-virt -qv; then args+=(--backend xrender); fi
+
+# One that runs here already without this script (started before an update, or
+# this was ended alone): picom doesn't start beside another, so that one goes.
+for pid in $(pgrep -xu "$EUID" picom); do
+  tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "DISPLAY=${DISPLAY:-}" || continue
+  kill "$pid" && timeout 3 tail --pid="$pid" -s 0.1 -f /dev/null
+done
+
+crashes=()   # when, in seconds since this started, the latest first
+while :; do
+  picom "${args[@]}" 9>&-
+  rc=$?
+  case $rc in
+    132 | 134 | 135 | 136 | 139) ;;   # ended by ILL, ABRT, BUS, FPE or SEGV
+    *) exit "$rc" ;;
+  esac
+  crashes=("$SECONDS" "${crashes[@]:0:2}")
+  if ((${#crashes[@]} == 3 && crashes[0] - crashes[2] < 60)); then
+    xm-notify -u critical picom "$ICON  Screen effects are off" "picom keeps crashing. Alt+Q tries again"
+    exit 1
+  fi
+  xm-notify -u normal picom "$ICON  Screen effects started again" "picom had crashed"
+done

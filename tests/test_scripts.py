@@ -90,6 +90,86 @@ class Launchers(ScriptCase):
         self.assertEqual(self.sb.run("xm-notify", "only-a-tag").returncode, 2)
 
 
+class PicomComesBack(ScriptCase):
+    """xm-picom: picom again after a crash, not after anything else."""
+    real = ("xm-picom",)
+
+    def run_with(self, *ends):
+        """picom ends as told, one after another; the last goes for good."""
+        (self.sb.root / "ends").write_text("\n".join(ends) + "\n")
+        self.sb.stub("picom", LOG_STUB + f'cd "{self.sb.root}"; how=$(head -n1 ends); sed -i 1d ends\n'
+                     'case $how in exit*) $how ;; *) prlimit --pid=$$ --core=1:1; kill -s "$how" $$; sleep 5 ;; esac\n')
+        self.sb.stub("systemd-detect-virt", "#!/bin/sh\nexit 1\n")
+        self.sb.clear_calls()
+        r = self.sb.run("xm-picom")
+        calls = self.sb.calls()
+        return r.returncode, sum(c.startswith("picom ") for c in calls), [c for c in calls if c.startswith("xm-notify")]
+
+    def background(self, *cmd):
+        p = self.sb.popen(*cmd)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def test_a_crash_brings_it_back_and_says_so(self):
+        for crash in ("ABRT", "SEGV"):
+            with self.subTest(crash=crash):
+                rc, starts, said = self.run_with(crash, "exit 0")
+                self.assertEqual((rc, starts, len(said)), (0, 2, 1))
+                self.assertIn("started again", said[0])
+
+    def test_told_to_quit_or_without_a_screen_it_stays_away(self):
+        for end in ("TERM", "KILL", "exit 0", "exit 1"):
+            with self.subTest(end=end):
+                self.assertEqual(self.run_with(end, "exit 0")[1:], (1, []))
+
+    def test_it_gives_up_when_it_keeps_crashing(self):
+        rc, starts, said = self.run_with(*["ABRT"] * 5)
+        self.assertEqual((rc, starts, len(said)), (1, 3, 3))
+        self.assertIn("-u critical", said[-1])
+        self.assertIn("Alt+Q", said[-1])
+
+    def test_one_at_a_time_and_ended_it_leaves_picom_alone(self):
+        """Alt+Q runs it again: picom isn't started twice. Told to quit, it
+        goes alone, and the next one may start (picom has no share in its lock)."""
+        self.sb.stub("systemd-detect-virt", "#!/bin/sh\nexit 1\n")
+        self.sb.stub("picom", LOG_STUB + 'echo $$ >"$XDG_RUNTIME_DIR/pid"; exec sleep 20\n')
+        first = self.sb.popen("xm-picom")
+        pid = self.sb.run_dir / "pid"
+        wait_for(lambda: pid.exists() and pid.read_text().strip(), what="picom")
+        self.assertEqual(self.sb.run("xm-picom", timeout=5).returncode, 0)
+        self.assertEqual(sum(c.startswith("picom ") for c in self.sb.calls()), 1)
+        first.terminate()
+        first.wait(3)
+        self.assertTrue(os.path.exists(f"/proc/{pid.read_text().strip()}"), "picom went with it")
+        lock = self.sb.run("flock", "-n", self.sb.run_dir / "xm-picom.lock", "true")
+        self.assertEqual(lock.returncode, 0, "the lock is still held")
+
+    def test_one_from_before_makes_room(self):
+        """After an update picom still runs without the script, and refuses a
+        second one: it goes first. Not one on another screen."""
+        self.sb.stub("systemd-detect-virt", "#!/bin/sh\nexit 1\n")
+        self.sb.unstub("pgrep")
+        self.sb.stub("picom", LOG_STUB + "sleep 20\n")
+        old = {}
+        for screen in (":977", ":978"):
+            self.sb.env["DISPLAY"] = screen
+            old[screen] = self.background("picom", "old")
+        wait_for(lambda: self.sb.calls().count("picom old") == 2, what="both old ones")
+        self.sb.env["DISPLAY"] = ":977"
+        self.background("xm-picom")
+        wait_for(lambda: any(c.startswith("picom --config") for c in self.sb.calls()), what="the new one")
+        self.assertIsNotNone(old[":977"].poll(), "two on one screen")
+        self.assertIsNone(old[":978"].poll(), "another screen's went")
+
+    def test_without_opengl_in_a_virtual_machine(self):
+        self.run_with("exit 0")
+        self.assertNotIn("--backend", "\n".join(self.sb.calls()))
+        self.sb.stub("systemd-detect-virt", "#!/bin/sh\nexit 0\n")
+        self.sb.run("xm-picom")
+        self.assertRegex("\n".join(self.sb.calls()), r"picom --config \S+/picom/picom\.conf --backend xrender")
+
+
 class Build(unittest.TestCase):
     """xmonad/build, run at every login and by xmonad --recompile."""
 

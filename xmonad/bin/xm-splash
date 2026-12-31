@@ -460,7 +460,7 @@ def session_programs():
         keep.add(up)
         up = parent[up]
     return xmonad, [p for p, (name, cgroup) in found.items() if p not in keep
-                    and cgroup == found[xmonad][1] and name not in ("Xorg", "gdm-x-session", "picom")]
+                    and cgroup == found[xmonad][1] and name not in ("Xorg", "gdm-x-session", "picom", "xm-picom")]
 
 
 def close_windows(x, doing):

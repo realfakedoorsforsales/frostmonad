@@ -6,6 +6,13 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.20.1 — 2026-12-31
+
+- picom (frost, blur, shadows, fades) comes back by itself when it crashes, with a pop-up:
+  twice in a day the session went on without it. After three crashes in a minute it stays off,
+  and says so; Alt+Q tries again, which didn't start it before. What it says before a crash is
+  in the journal now.
+
 ## 1.20.0 — 2026-12-31
 
 - The bar shows a folder while a phone or a memory card is plugged in too, not only for a USB
