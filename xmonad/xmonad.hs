@@ -222,8 +222,8 @@ toggleWindow res start = do
 -- Ubuntu's Super goes on to its programs. The first tap starts the windows' view
 -- at once, but that waits twiceTime (TWICE there) before anything shows: the
 -- second press tells it on the root window (_XM_OVERVIEW: 1 the windows, 2 the
--- workspaces), and it goes unseen. The press, not the tap's end: ~0.1 s less
--- to wait. A third tap is a first one again.
+-- workspaces; then the monitor you are on), and it goes unseen. The press, not
+-- the tap's end: ~0.1 s less to wait. A third tap is a first one again.
 -- The windows' view isn't xmonad's to manage: it covers them, and owns
 -- _XM_SPREAD while it runs.
 -- Binding Super_L in myKeys has X send xmonad every key while it is down,
@@ -264,7 +264,9 @@ superTap KeyEvent { ev_event_type = t, ev_keycode = code, ev_time = now } = do
     view which = withDisplay $ \d -> do
       root <- asks theRoot
       kind <- getAtom "_XM_OVERVIEW"
-      io $ changeProperty32 d root kind cARDINAL propModeReplace [which]
+      Rectangle x y w h <- gets (screenRect . W.screenDetail . W.current . windowset)
+      io $ changeProperty32 d root kind cARDINAL propModeReplace
+        [which, fromIntegral x, fromIntegral y, fromIntegral w, fromIntegral h]
 superTap _ = pure (All True)
 
 -- While the overview is open the mouse passing over another window doesn't

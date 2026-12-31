@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.19.3 — 2026-12-31
+
+- One tap of Super on an empty workspace opens the windows' view there too, with no windows in
+  it, as when you come to that workspace with the view open. It opened all the workspaces: that
+  takes two taps everywhere now.
+
 ## 1.19.2 — 2026-12-27
 
 - The volume changed on a Bluetooth headset itself (its buttons or wheel) shows its pop-up,

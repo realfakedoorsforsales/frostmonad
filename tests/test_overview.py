@@ -14,7 +14,7 @@ import unittest.mock
 from PIL import Image, ImageChops, ImageGrab
 
 from test_xmonad import XmonadCase
-from xmtest import BIN, REPO, SCREEN, Window, wait_for
+from xmtest import BIN, REPO, SCREEN, Sandbox, Window, Xmonad, Xvfb, wait_for
 
 RED, GREEN, BLUE = (0xAA, 0x33, 0x33), (0x33, 0xAA, 0x33), (0x33, 0x33, 0xAA)
 FOCUS = (198, 120, 221)   # the picked one's frame: #c678dd
@@ -137,11 +137,11 @@ class SuperTap(XmonadCase):
         that it isn't wanted."""
         self.taps()
         wait_for(self.opened, 2, what="the windows")
-        self.assertEqual(self.x.root_prop("_XM_OVERVIEW"), "1")
+        self.assertEqual(self.x.root_prop("_XM_OVERVIEW").split(",")[0], "1")
         time.sleep(0.5)
         self.taps(0.15)
         wait_for(lambda: self.opened("xm-overview"), 2, what="the workspaces")
-        self.assertEqual(self.x.root_prop("_XM_OVERVIEW"), "2")
+        self.assertEqual(self.x.root_prop("_XM_OVERVIEW").split(",")[0], "2")
         self.assertEqual((self.opened(), self.opened("xm-overview")), (2, 1))
 
     def test_two_slow_taps_or_a_key_between_are_not(self):
@@ -155,7 +155,7 @@ class SuperTap(XmonadCase):
     def test_the_second_press_already_calls_the_windows_off(self):
         """They wait only that long. Held, it isn't a tap: nothing opens."""
         self.x._run("xdotool", "key", "Super_L", "sleep", "0.1", "keydown", "Super_L")
-        wait_for(lambda: self.x.root_prop("_XM_OVERVIEW") == "2", 2, what="the windows called off")
+        wait_for(lambda: self.x.root_prop("_XM_OVERVIEW").split(",")[0] == "2", 2, what="the windows called off")
         time.sleep(0.5)
         self.x._run("xdotool", "keyup", "Super_L")
         time.sleep(0.2)
@@ -169,7 +169,7 @@ class SuperTap(XmonadCase):
         self.taps(0.1, 0.1)
         wait_for(lambda: self.opened() == 2, 2, what="the third")
         self.assertEqual(self.opened("xm-overview"), 1)
-        self.assertEqual(self.x.root_prop("_XM_OVERVIEW"), "1")
+        self.assertEqual(self.x.root_prop("_XM_OVERVIEW").split(",")[0], "1")
 
     def test_a_tap_opens_it_super_with_a_letter_does_not(self):
         self.x.key("super+t")
@@ -588,19 +588,45 @@ class Windows(View):
         self.assertGreater(min(y for _, y, _, _ in self.boxes(shot).values()), b["y"] + b["height"] + 20,
                            "a window under the bar")
 
-    def test_an_empty_workspace_shows_all_of_them(self):
-        """One tap or two: the second doesn't close what the first opened."""
+    def test_opened_on_an_empty_workspace(self):
+        """The same view with nothing in it, and it stays; the windows of the
+        workspace you go to slide in. It opened all the workspaces."""
         self.x.key("ctrl+alt+Right")
         wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
-        for taps in (("Super_L",), ("Super_L", "sleep", "0.1", "key", "Super_L")):
-            with self.subTest(taps=taps):
-                self.x._run("xdotool", "key", *taps)
-                w = self.opened()
-                self.assertIn("Workspaces", self.x.prop(w, "WM_NAME"))
-                time.sleep(0.3)
-                self.assertEqual(self.find(), [str(w)])
-                self.x.key("Escape")
-                Opened.closed(self)
+        for close in (("key", "Escape"), ("key", "Super_L"), ("key", "Return"), ("mousemove", "20", "500", "click", "1")):
+            with self.subTest(close=close):
+                self.open()
+                time.sleep(0.6)
+                self.assertTrue(self.spread(), "it didn't stay")
+                self.assertEqual((self.there(), self.find()), (set(), []))
+                self.x.key("Right", "Down")   # nothing to pick
+                self.x._run("xdotool", *close)
+                self.closed()
+                time.sleep(0.3)   # no second tap
+        self.open()
+        self.goes("ctrl+alt+Left", to=0)
+        self.assertEqual(self.there(), {RED, GREEN, BLUE})
+        self.goes("ctrl+alt+Right", to=1)
+        self.assertEqual(self.there(), set())
+        self.x.key("Escape")
+        self.closed()
+
+    def test_two_taps_on_an_empty_workspace(self):
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.x._run("xdotool", "key", "Super_L", "sleep", "0.1", "key", "Super_L")
+        w = self.opened()
+        self.assertIn("Workspaces", self.x.prop(w, "WM_NAME"))
+        time.sleep(0.3)
+        self.assertEqual((self.find(), self.spread()), ([str(w)], []))
+
+    def test_a_program_opening_on_the_empty_workspace_closes_it(self):
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.open()
+        new = self.window(cls="New", colour="ffff00")
+        self.closed()
+        self.focused(new)
 
     def test_two_quick_taps_show_only_the_workspaces(self):
         """Also at the end of the time for it: nothing of the windows' view."""
@@ -645,6 +671,39 @@ class Windows(View):
         self.assertEqual(len(self.spread()), 1)
         self.x.key("Escape")   # the keys are its own again
         self.closed()
+
+
+class EmptyMonitor(unittest.TestCase):
+    """Two monitors, the second empty: no window tells which one you are on."""
+
+    def test_it_opens_where_you_are(self):
+        sb = Sandbox()
+        self.addCleanup(sb.cleanup)
+        x = Xvfb(sb, size=(2 * SCREEN[0], SCREEN[1]))
+        self.addCleanup(x.stop)
+        for name, at, output in (("A", 0, "screen"), ("B", SCREEN[0], "none")):
+            x._run("xrandr", "--setmonitor", name, f"{SCREEN[0]}/500x{SCREEN[1]}/300+{at}+0", output)
+        sb.unstub("xm-overview")
+        (sb.realbin / "xm-overview").symlink_to(BIN / "xm-overview")
+        xm = Xmonad(x)
+        self.addCleanup(xm.stop)
+        red = Window(x, cls="Red", colour="aa3333")
+        self.addCleanup(red.close)
+        wait_for(lambda: red.mapped() and x.current_ws() == 0, what="a window on the first")
+        x._run("xdotool", "mousemove", "300", "300")   # the mouse stays there
+        x.key("alt+e")
+        wait_for(lambda: x.current_ws() == 1, what="the second monitor")
+        x.key("Super_L")
+
+        def spread():
+            return x._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-spread$").stdout.split()
+        w = int(wait_for(spread, 5, what="the windows' view")[0])
+        time.sleep(0.6)
+        self.assertEqual(spread(), [str(w)], "it didn't stay")
+        self.assertEqual([x.info(w)[k] for k in ("x", "y", "width", "height")], [SCREEN[0], 0, *SCREEN])
+        x.key("alt+w")   # it doesn't take that monitor's windows over here
+        wait_for(lambda: not spread(), 3, what="it to close")
+        wait_for(lambda: x.window_id_prop("_NET_ACTIVE_WINDOW") == red.id, 2, what="the focus there")
 
 
 class BarInView(View):

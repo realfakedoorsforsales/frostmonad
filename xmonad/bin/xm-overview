@@ -3,8 +3,9 @@
 
 A tap: this workspace's windows shrink from where they are to beside each other
 over the blurred wallpaper, from left to right as they stood; the one you pick
-grows back to its place, and the others with it. Changing workspace meanwhile
-slides on to the windows there, or to none. They are the windows' own live
+grows back to its place, and the others with it. On an empty workspace there is
+only the blurred wallpaper. Changing workspace meanwhile slides on to the
+windows there, or to none. They are the windows' own live
 pictures (a video plays on), drawn by the graphics card in a window that covers
 the monitor, the bar drawn in it too; the programs themselves are not resized.
 
@@ -14,8 +15,7 @@ the monitor, the bar drawn in it too; the programs themselves are not resized.
 
 Two quick taps: the nine workspaces as miniatures on a ring, in a see-through
 window like the help window: two in the middle, the one before and the one
-after them smaller and see-through at the sides, the others a scroll away. On
-an empty workspace one tap is enough: there is no window to show.
+after them smaller and see-through at the sides, the others a scroll away.
 
     ← →  or  ↑ ↓   pick the one before / after; the ring turns when that
                    isn't in the middle (from the last one on to the first)
@@ -30,7 +30,8 @@ an empty workspace one tap is enough: there is no window to show.
 
 The windows wait TWICE ms before they move: a second tap in that time is for the
 ring, and nothing of them has shown. xmonad says so in _XM_OVERVIEW on the root
-window (1: the windows, 2: the ring). They get ready meanwhile.
+window (1: the windows, 2: the ring), and after it the monitor you are on: no
+window tells on an empty workspace. They get ready meanwhile.
 
 X keeps no picture of a window that isn't shown, and a workspace you left has
 only such windows. So `watch` holds on to the picture X draws each window
@@ -619,9 +620,6 @@ class Spread(X):
             return
         x11.XSetSelectionOwner(self.dpy, mine, self.win, 0)   # so xmonad finds it, till this program ends
         self.gather()
-        if not self.panes:
-            x11.XCloseDisplay(self.dpy)
-            restart([])
         self.prepare()
         while (left := ready - time.monotonic()) > 0:   # a second tap?
             ev = self.event(left)
@@ -662,12 +660,16 @@ class Spread(X):
         return (self.numbers(self.root, self.atom("_NET_ACTIVE_WINDOW"), XA_WINDOW) or [0])[0]
 
     def monitor(self):
-        """The one the windows are on: (x, y, width, height)."""
+        """The one the windows are on: (x, y, width, height). No windows: the
+        one xmonad named."""
+        named = self.numbers(self.root, self.atom("_XM_OVERVIEW"), XA_CARDINAL)[1:]
+        if not self.chosen and len(named) == 4:
+            return tuple(named)
         n = I()
         screens = xinerama.XineramaQueryScreens(self.dpy, ctypes.byref(n))
         root = self.attributes(self.root)
         monitors = [(s.x, s.y, s.width, s.height) for s in screens[:n.value]] if screens else []
-        x, y, w, h = self.chosen.box
+        x, y, w, h = self.chosen.box if self.chosen else (0, 0, 0, 0)
         at = x + w // 2, y + h // 2
         return next((m for m in monitors if m[0] <= at[0] < m[0] + m[2] and m[1] <= at[1] < m[1] + m[3]),
                     (0, 0, root.width, root.height))
@@ -939,6 +941,9 @@ class Spread(X):
         else:
             self.leave()   # you went to another monitor
             return
+        if not self.panes and self.elsewhere():
+            self.leave()
+            return
         way = 1 if (self.workspace() - self.space) % COUNT <= COUNT // 2 else -1   # 1 comes after 9
         self.kept.update((p.id, p.levels[0]) for p in self.panes if p.levels)
         self.passed[self.screen] = self.panes_up, self.chosen
@@ -959,6 +964,15 @@ class Spread(X):
                     and self.numbers(p.id, self.atom("_NET_WM_DESKTOP"), XA_CARDINAL) == [self.space]):
                 return True
         return False
+
+    def elsewhere(self):
+        """Are the windows of the workspace you are on now on another monitor?
+        Asked when there were none here to tell (in_view)."""
+        x, y, w, h = self.room
+        now = self.workspace()
+        there = [outside(a) for _, on, a in self.windows() if on == now and a.map_state == IS_VIEWABLE]
+        return bool(there) and not any(x <= wx + ww // 2 < x + w and y <= wy + wh // 2 < y + h
+                                       for wx, wy, ww, wh in there)
 
     def arrived(self):
         self.passed.clear()
@@ -1438,8 +1452,8 @@ def ring_view():
         """Another workspace: xmonad takes this window along and marks it
         _XM_LEAVE, to fade out there (switchTo). Super again: it marks it _XM_TOGGLE, or _XM_BROUGHT if
         it is hidden already, with the workspace just left. Going away by then,
-        what the taps ask for opens once it is gone (they did nothing). Not
-        going at the second of two: the first opened it, on an empty workspace."""
+        what the taps ask for opens once it is gone (they did nothing). Two
+        read at once, on a busy machine, ask for what is open: it stays."""
         nonlocal again
         name = e.atom.name()
         if name == "_XM_BROUGHT" or (name == "_XM_TOGGLE" and (closing or leaving)):
