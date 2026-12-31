@@ -1,13 +1,61 @@
 #!/bin/bash
-# USB drives: the bar's icon (only while a drive is in) and its click menu.
-#   xm-usb bar    print the xmobar segment (nothing when no drive is in)
-#   xm-usb menu   open, mount or eject a drive
-# The bar asks every 5 s and there is usually no drive: bash answers that
-# without starting Python (~30 ms of CPU a time). Everything else is
-# xm-usb-menu's.
-ids=(/dev/disk/by-id/usb-*)
-if [[ ${1:-bar} == bar && ! -e ${ids[0]} ]]; then
-  echo ""
-  exit 0
+# What is plugged in with files on it: USB drives, memory cards, phones and
+# cameras. The bar's folder (only while one is in) and its click menu.
+#   xm-usb bar    print the xmobar segment (nothing when none is in), and a
+#                 pop-up when a phone comes or goes (udiskie has the drives')
+#   xm-usb menu   open, mount or eject one
+# The bar asks every 5 s and there is usually none, or a phone charging all
+# day: bash answers that without starting Python (~30 ms of CPU a time).
+# Counting drives, and the menu, are xm-usb-menu's.
+set -u
+[[ ${1:-bar} == bar ]] || exec xm-usb-menu "$@"
+shopt -s nullglob
+sys=${XM_SYS:-/sys} dev=${XM_DEV:-/dev}
+FOLDER=$'\U000F024B' PHONE=$'\U000F011C'
+
+# A phone or camera is no disk (MTP, PTP): it is known by its USB interface for
+# pictures (class 06), or by libmtp's list where the maker gave that a class of
+# its own. Android has it only once file transfer is chosen on the phone.
+declare -A phones=()
+for f in "$sys"/bus/usb/devices/*/bInterfaceClass; do
+  read -r class 2>/dev/null <"$f" && [[ $class == 06 ]] || continue
+  port=${f%/*} port=${port##*/}   # .../3-1:1.0/bInterfaceClass: 3-1
+  phones[${port%%:*}]=1
+done
+for f in "$dev"/libmtp-*; do phones[${f##*/libmtp-}]=1; done
+
+# Pop-ups: the phones there are now against the ones noted last time
+noted=${XDG_RUNTIME_DIR:-/tmp}/xm-usb.phones
+now=()
+for port in "${!phones[@]}"; do
+  name=
+  read -r name 2>/dev/null <"$sys/bus/usb/devices/$port/product"
+  now+=("$port ${name:-Phone}")
+done
+was=()
+[[ -r $noted ]] && mapfile -t was <"$noted"
+if [[ "${now[*]}" != "${was[*]}" ]]; then
+  if ((${#now[@]})); then printf '%s\n' "${now[@]}" >"$noted"; else rm -f "$noted"; fi
+  # $1 is in the list after it
+  has() { local x; for x in "${@:2}"; do [[ $x == "$1" ]] && return 0; done; return 1; }
+  for p in "${now[@]}"; do has "$p" "${was[@]}" || xm-notify -u normal usb "$PHONE  ${p#* }" "Plugged in: the folder on the bar opens it"; done
+  for p in "${was[@]}"; do has "$p" "${now[@]}" || xm-notify usb "$PHONE  ${p#* }" "Unplugged"; done
 fi
-exec xm-usb-menu "$@"
+
+n=${#phones[@]}
+drives=("$dev"/disk/by-id/usb-*)
+# a card in a slot of the laptop's own; not eMMC, some laptops' built-in disk
+for f in "$sys"/block/mmcblk*/device/type; do
+  read -r type 2>/dev/null <"$f" && [[ $type == SD ]] && drives+=("$f")
+done
+if ((${#drives[@]})); then
+  in=$(xm-usb-menu count)
+  n=$((n + ${in:-0}))
+fi
+# trailing spaces separate it from the next item; nothing at all when empty
+if ((n)); then
+  ((n > 1)) && n=" $n" || n=
+  echo "<fn=1><fc=#ffa657>$FOLDER</fc></fn>$n  "
+else
+  echo ""
+fi

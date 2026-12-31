@@ -7,6 +7,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -615,9 +616,31 @@ exit 0
 """
 
 
+# gio mount -li: volumes as gvfs lists them, a phone among them
+GIO = LOG_STUB + """case "$*" in
+  "mount -li") cat <<END
+Drive(0): WDC PC SN730
+  Type: GProxyDrive (GProxyVolumeMonitorUDisks2)
+Volume(0): Test Phone
+  Type: GProxyVolume (GProxyVolumeMonitorMTP)
+  ids:
+   unix-device: '/dev/bus/usb/003/008'
+  activation_root=mtp://Test_Phone_1234/
+  can_mount=1
+END
+  [ -z "$XM_MOUNTED" ] || echo "  Mount(0): Test Phone -> mtp://Test_Phone_1234/" ;;
+  "mount -u"*) [ -z "$XM_BUSY" ] || { echo "target is busy" >&2; exit 1; } ;;
+  mount*) [ -z "$XM_LOCKED" ] || exit 2 ;;
+esac
+exit 0
+"""
+
+
 class UsbDrives(Case):
-    """The bar's USB icon (only while a drive is in) and its click menu."""
+    """The bar's folder (only while a USB drive, a memory card or a phone is
+    in) and its click menu."""
     real = ("xm-usb", "xm-usb-menu")
+    FOLDER, PHONE = "\U000F024B", "\U000F011C"
 
     def setUp(self):
         super().setUp()
@@ -625,24 +648,127 @@ class UsbDrives(Case):
         self.sb.stub("lsblk", LOG_STUB + f'cat "{self.json}"\n')
         self.sb.stub("xm-dmenu", DMENU)
         self.sb.stub("udisksctl", UDISKSCTL)
+        self.sb.stub("gio", LOG_STUB)
+        self.sys, self.dev = self.sb.root / "sys", self.sb.root / "dev"
+        self.sb.env["XM_DEV"] = str(self.dev)
+        self.usb("1-3", "0e", "WebCam")   # always there
 
     def drives(self, *disks):
         self.json.write_text(json.dumps({"blockdevices": [NVME, *disks]}))
+        ids = self.dev / "disk/by-id"
+        shutil.rmtree(ids, ignore_errors=True)
+        ids.mkdir(parents=True)
+        for d in disks:
+            if d["tran"] == "usb":
+                (ids / f"usb-{Path(d['name']).name}").touch()
+
+    def usb(self, port, kind, name):
+        """A USB device in the fake /sys, with one interface of that class."""
+        for folder in (port, f"{port}:1.0"):
+            (self.sys / "bus/usb/devices" / folder).mkdir(parents=True, exist_ok=True)
+        (self.sys / "bus/usb/devices" / port / "product").write_text(name + "\n")
+        (self.sys / "bus/usb/devices" / f"{port}:1.0" / "bInterfaceClass").write_text(kind + "\n")
+
+    def unplug(self, port):
+        for folder in (port, f"{port}:1.0"):
+            shutil.rmtree(self.sys / "bus/usb/devices" / folder)
+
+    def bar(self):
+        r = self.sb.run("xm-usb", "bar")
+        self.assertEqual(r.stderr, "")
+        return visible(r.stdout)
 
     def test_an_empty_card_reader_shows_nothing(self):
         # a USB disk with no filesystem (no card in, a blank disk): the icon
         # stayed, and its menu had nothing to act on
         empty = {"name": "/dev/sdc", "tran": "usb", "fstype": None, "size": "0B", "model": "Reader"}
         self.drives(empty)
-        self.assertEqual(visible(self.sb.run("xm-usb-menu", "bar").stdout), "")
+        self.assertEqual(self.bar(), "")
         self.drives(STICK, empty)
-        self.assertEqual(visible(self.sb.run("xm-usb-menu", "bar").stdout), "\U000F129E  ")
+        self.assertEqual(self.bar(), f"{self.FOLDER}  ")
 
     def test_bar(self):
-        for disks, shown in (((), ""), ((STICK,), "\U000F129E  "), ((STICK, CARD), "\U000F129E 2  ")):
+        for disks, shown in (((), ""), ((STICK,), f"{self.FOLDER}  "), ((STICK, CARD), f"{self.FOLDER} 2  ")):
             with self.subTest(drives=len(disks)):
                 self.drives(*disks)
-                self.assertEqual(visible(self.sb.run("xm-usb-menu", "bar").stdout), shown)
+                self.assertEqual(self.bar(), shown)
+        self.assertEqual(self.popups(), [], "a drive's pop-ups are udiskie's")
+
+    def test_a_phone_is_no_disk_but_has_the_folder_too(self):
+        """Plugged in for its files it showed nothing: only USB disks did. No
+        Python for it, as it may charge there all day. Pop-ups as it comes and
+        goes, once each."""
+        self.drives()
+        self.assertEqual(self.bar(), "")
+        self.usb("3-1", "06", "Test Phone")
+        self.assertEqual((self.bar(), self.bar()), (f"{self.FOLDER}  ",) * 2)
+        self.assertFalse([c for c in self.sb.calls() if c.startswith("lsblk")], "Python started for a phone")
+        self.assertEqual(len(self.popups()), 1)
+        self.assertIn(f"{self.PHONE}  Test Phone Plugged in", self.popups()[0])
+        self.drives(STICK)
+        self.assertEqual(self.bar(), f"{self.FOLDER} 2  ")
+        self.drives()
+        self.unplug("3-1")
+        self.assertEqual((self.bar(), self.bar()), ("", ""))
+        self.assertEqual(len(self.popups()), 2)
+        self.assertIn(f"{self.PHONE}  Test Phone Unplugged", self.popups()[1])
+
+    def test_a_phone_only_libmtp_knows(self):
+        """Its interface of the maker's own class, in udev's list of phones;
+        one in both counts once."""
+        self.drives()
+        self.usb("3-1", "ff", "Odd Phone")
+        self.assertEqual(self.bar(), "", "any device of a class of its own")
+        (self.dev / "libmtp-3-1").touch()
+        self.assertEqual(self.bar(), f"{self.FOLDER}  ")
+        self.usb("3-1", "06", "Odd Phone")
+        self.assertEqual(self.bar(), f"{self.FOLDER}  ")
+
+    def test_a_memory_card_in_the_laptops_own_slot(self):
+        """Not a USB disk; eMMC, some laptops' built-in one, looks alike."""
+        card = disk("/dev/mmcblk0", "mmc", None, [part("/dev/mmcblk0p1", label="CAMERA", size="119G")])
+        kind = self.sys / "block/mmcblk0/device/type"
+        kind.parent.mkdir(parents=True)
+        self.drives(card)
+        kind.write_text("MMC\n")
+        self.assertEqual(self.bar(), "")
+        kind.write_text("SD\n")
+        self.assertEqual(self.bar(), f"{self.FOLDER}  ")
+        self.sb.run("xm-usb", "menu")
+        self.assertEqual(self.menu()[0], "\U000F0553  Mount CAMERA (119G)")
+
+    def test_phone_menu(self):
+        """Opened by the address gvfs has for it, mounted first."""
+        self.drives()
+        self.sb.stub("gio", GIO)
+        self.sb.env["XM_PICK"] = "Open"
+        self.sb.run("xm-usb", "menu")
+        self.assertEqual(self.menu(), ["\U000F0770  Open Test Phone"])
+        wait_for(lambda: "nautilus mtp://Test_Phone_1234/" in self.sb.calls(), what="nautilus")
+        self.assertIn("gio mount mtp://Test_Phone_1234/", self.sb.calls())
+        self.sb.clear_calls()
+        self.sb.env.update(XM_MOUNTED="1", XM_PICK="Eject")
+        self.sb.run("xm-usb", "menu")
+        self.assertEqual(self.menu(), ["\U000F0770  Open Test Phone", "\U000F01EA  Eject Test Phone"])
+        self.assertIn("gio mount -u mtp://Test_Phone_1234/", self.sb.calls())
+        self.assertIn("Safe to unplug Test Phone", self.popups()[-1])
+        self.sb.env["XM_BUSY"] = "1"
+        self.sb.run("xm-usb", "menu")
+        self.assertIn("still in use", self.log())
+
+    def test_a_locked_phone_says_so(self):
+        self.drives()
+        self.sb.stub("gio", GIO)
+        self.sb.env.update(XM_PICK="Open", XM_LOCKED="1")
+        self.sb.run("xm-usb", "menu")
+        self.assertIn("Unlock it", self.popups()[-1])
+        self.assertFalse([c for c in self.sb.calls() if c.startswith("nautilus")])
+        # gvfs doesn't list it at all, the bar does
+        self.sb.stub("gio", LOG_STUB)
+        self.usb("3-1", "06", "Test Phone")
+        self.bar()
+        self.sb.run("xm-usb", "menu")
+        self.assertIn("choose file transfer", self.popups()[-1])
 
     def test_menu_lists_only_usb_drives(self):
         self.drives(STICK, CARD)
@@ -682,7 +808,7 @@ class UsbDrives(Case):
     def test_no_drive(self):
         self.drives()
         self.sb.run("xm-usb", "menu")
-        self.assertIn("No USB drive", self.popups()[-1])
+        self.assertIn("Nothing plugged in", self.popups()[-1])
         self.assertFalse([c for c in self.sb.calls() if c.startswith("xm-dmenu")])
 
 

@@ -44,4 +44,6 @@ PROGRAMS=(
 #   net-panel      the net panel (Alt+Ctrl+/) reads connections through a root
 #                  helper that anyone in group sudo may run without a password
 #   battery-off    at 1% battery the laptop powers off, never hibernates
+#   torrents       a torrent or magnet link opens in the Transmission that is
+#                  running: a rule more in its AppArmor profile, for every user
 EXTRAS=()

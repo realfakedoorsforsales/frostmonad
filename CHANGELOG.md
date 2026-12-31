@@ -6,6 +6,23 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.20.0 — 2026-12-31
+
+- The bar shows a folder while a phone or a memory card is plugged in too, not only for a USB
+  drive (there it was a USB stick): a click opens, mounts or ejects it. A phone is there once
+  file transfer is chosen on it, with a pop-up as it comes and goes.
+- **Alt+Shift+C** no longer ends a program that lives in the tray:
+  - Claude stays there again: its latest version quit, as it found no tray of the newer
+    (D-Bus) kind. A file in `~/.local/share/dbus-1/services` has it use ours.
+  - Transmission has an icon in the tray while it runs (Ubuntu's build has none), white as
+    the others. Closed, its window goes there and the torrents go on; a click, its launcher or
+    Alt+A brings it back, a right click has Quit.
+- A torrent or magnet link opened while Transmission runs did nothing at all: its AppArmor
+  profile refuses the hand-over. `./install.sh --torrents` (or `torrents` in `EXTRAS`) allows
+  it; without that a pop-up says it wasn't added, and how to.
+- `install.sh` leaves alone what is the same already: it wrote picom's files anew every time,
+  and picom starts itself again at that.
+
 ## 1.19.3 — 2026-12-31
 
 - One tap of Super on an empty workspace opens the windows' view there too, with no windows in

@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -97,8 +98,31 @@ class Scripts(unittest.TestCase):
         execs = re.findall(r"(?m)^Exec=(.*)$", launcher)
         self.assertEqual(len(execs), 3)
         for line in execs:
-            self.assertTrue(line.startswith("env GDK_DISABLE=gl,vulkan transmission-gtk "), line)
+            self.assertIn("/.local/bin/xm-transmission", line)
+        self.assertIn('"env", "GDK_DISABLE=gl,vulkan", CLASS', text("xmonad/bin/xm-transmission"))
         self.assertRegex(launcher, r"(?m)^MimeType=application/x-bittorrent;x-scheme-handler/magnet;$")
+
+    @unittest.skipUnless(os.path.exists("/etc/apparmor.d/transmission") and os.path.exists("/usr/sbin/apparmor_parser"),
+                         "no AppArmor profile for Transmission here")
+    def test_the_torrent_rule_fits_transmissions_profile(self):
+        """Ubuntu's own profile with the rule in it, compiled, not loaded: one
+        that doesn't parse would leave Transmission without a profile."""
+        with tempfile.TemporaryDirectory() as tmp:
+            etc = Path(tmp) / "apparmor.d"
+            shutil.copytree("/etc/apparmor.d", etc, ignore_dangling_symlinks=True,
+                            ignore=lambda d, names: [n for n in names if not os.access(os.path.join(d, n), os.R_OK)])
+            (etc / "local").mkdir(exist_ok=True)
+            rule = etc / "local/transmission-gtk"
+
+            def compiled():
+                return subprocess.run(["/usr/sbin/apparmor_parser", "-Q", "-K", "-S", "-b", etc, "-I", etc,
+                                       etc / "transmission"], capture_output=True)
+            rule.unlink(missing_ok=True)
+            plain = compiled()
+            shutil.copy(REPO / "config/system/apparmor/transmission-gtk", rule)
+            ours = compiled()
+            self.assertEqual((plain.returncode, ours.returncode), (0, 0), ours.stderr.decode())
+            self.assertNotEqual(plain.stdout, ours.stdout, "the profile doesn't read it")
 
     def test_install_sh_loads_amdgpu_in_the_initramfs(self):
         """Loaded only after the disk unlock, amdgpu once found the panel link

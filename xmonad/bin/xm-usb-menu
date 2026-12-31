@@ -1,34 +1,60 @@
 #!/usr/bin/python3
-"""USB drives on the bar: an icon only while a drive is plugged in, and a menu
-on click to open, mount or eject each one. udiskie still mounts drives on
-plug-in and shows the pop-ups. Run through xm-usb, which answers the bar
-itself while no drive is in.
-  xm-usb-menu bar    print the xmobar segment (nothing when no drive is in)
-  xm-usb-menu menu   the click menu
+"""The menu behind the bar's folder: USB drives, memory cards, phones and
+cameras, to open, mount or eject each one. udiskie still mounts drives on
+plug-in and shows the pop-ups; a phone is mounted when you open it (gvfs, as
+in Files). Run through xm-usb, which draws the folder.
+  xm-usb-menu count   how many drives and cards are in (xm-usb counts phones)
+  xm-usb-menu menu    the click menu
 """
 import json
+import os
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 USB, OPEN, EJECT, MOUNT = "\U000F129E", "\U000F0770", "\U000F01EA", "\U000F0553"
-COLOUR = "#ffa657"
+PHONE = "\U000F011C"
+SYS = Path(os.environ.get("XM_SYS", "/sys"))
 
 
 def run(*cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+def is_card(disk):
+    """A memory card in the laptop's own slot; not eMMC, a built-in disk."""
+    kind = SYS / "block" / Path(disk["name"]).name / "device/type"
+    try:
+        return kind.read_text().strip() == "SD"
+    except OSError:
+        return False
+
+
 def drives():
-    """[(disk, [partition dicts with a filesystem])] for USB disks."""
+    """[(disk, [partition dicts with a filesystem])] for USB disks and cards."""
     out = run("lsblk", "-J", "-p", "-o", "NAME,TRAN,FSTYPE,LABEL,MOUNTPOINT,SIZE,MODEL")
     result = []
     for disk in json.loads(out.stdout or '{"blockdevices": []}')["blockdevices"]:
-        if disk.get("tran") != "usb":
+        if disk.get("tran") != "usb" and not is_card(disk):
             continue
         parts = [p for p in [disk] + disk.get("children", []) if p.get("fstype")]
         if parts:   # an empty card reader, a blank disk: nothing to open or eject
             result.append((disk, parts))
     return result
+
+
+def phones():
+    """[(name, address, mounted?)] of phones and cameras, as gvfs lists them."""
+    found, mounted, label = {}, set(), "Phone"
+    for line in run("gio", "mount", "-li").stdout.splitlines():
+        if m := re.match(r"\s*Volume\(\d+\): (.*)", line):
+            label = m[1].strip()
+        elif m := re.match(r"\s*activation_root=((?:mtp|gphoto2|afc)://.*)", line):
+            found.setdefault(m[1].strip(), label)
+        elif m := re.match(r"\s*Mount\(\d+\): .* -> ((?:mtp|gphoto2|afc)://.*)", line):
+            mounted.add(m[1].strip())
+    return [(label, address, address in mounted) for address, label in found.items()]
 
 
 def notify(title, body=""):
@@ -39,14 +65,13 @@ def name(part, disk):
     return part.get("label") or (disk.get("model") or "USB drive").strip() or part["name"]
 
 
-def bar():
-    n = len(drives())
-    if n:
-        count = f" {n}" if n > 1 else ""
-        # trailing spaces separate it from the next item; nothing at all when empty
-        print(f"<fn=1><fc={COLOUR}>{USB}</fc></fn>{count}  ")
-    else:
-        print("")
+def count():
+    print(len(drives()))
+
+
+def show(address):
+    subprocess.Popen(["nautilus", address], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def menu():
@@ -61,16 +86,36 @@ def menu():
         if parts:
             disk_label = (disk.get("model") or disk["name"]).strip()
             entries[f"{EJECT}  Eject {disk_label}"] = ("eject", None, disk)
+    for label, address, mounted in phones():
+        entries[f"{OPEN}  Open {label}"] = ("open phone", address, mounted)
+        if mounted:
+            entries[f"{EJECT}  Eject {label}"] = ("eject phone", address, label)
     if not entries:
-        notify(f"{USB}  No USB drive")
+        if (Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "xm-usb.phones").exists():   # xm-usb sees one
+            notify(f"{PHONE}  The phone isn't ready", "Unlock it and choose file transfer on it")
+        else:
+            notify(f"{USB}  Nothing plugged in")
         return
     choice = run("xm-dmenu", "-l", "10", "-p", "USB", input="\n".join(entries)).stdout.strip()
     if choice not in entries:
         return
     action, part, disk = entries[choice]
     if action == "open":
-        subprocess.Popen(["nautilus", part["mountpoint"]], start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        show(part["mountpoint"])
+    elif action == "open phone":
+        address, mounted = part, disk
+        r = None if mounted else run("gio", "mount", address)
+        if r and r.returncode:
+            notify(f"{PHONE}  Could not open the phone", "Unlock it and allow file transfer on it")
+        else:
+            show(address)
+    elif action == "eject phone":
+        address, label = part, disk
+        r = run("gio", "mount", "-u", address)
+        if r.returncode:
+            notify(f"{EJECT}  Could not eject: still in use", r.stderr.strip()[:200])
+        else:
+            notify(f"{EJECT}  Safe to unplug", label)
     elif action == "mount":
         r = run("udisksctl", "mount", "--no-user-interaction", "-b", part["name"])
         if r.returncode:
@@ -88,4 +133,4 @@ def menu():
 
 
 if __name__ == "__main__":
-    {"bar": bar, "menu": menu}.get(sys.argv[1] if len(sys.argv) > 1 else "bar", bar)()
+    {"count": count, "menu": menu}.get(sys.argv[1] if len(sys.argv) > 1 else "menu", menu)()

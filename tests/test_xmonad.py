@@ -548,6 +548,95 @@ class Keys(XmonadCase):
         self.assertEqual(self.calls(), [])
 
 
+class TrayPrograms(XmonadCase):
+    """Alt+Shift+C on a program that lives in the tray never ends it: one with
+    a tray of its own hides its window when asked to close; Transmission, which
+    has none, gets its icon from xm-transmission, and its window is only taken
+    off the screen. A program without a tray quits."""
+    real = ("xm-transmission", "xm-popjump")
+
+    def transmission(self):
+        w = self.window(cls="transmission-gtk", window_type="normal", closes_after=0)
+        wait_for(lambda: self.x.prop(w.id, "_XM_IN_TRAY"), 5, what="its icon")
+        return w
+
+    def managed(self, w):
+        return self.x.prop(w.id, "WM_STATE") is not None and "Withdrawn" not in self.x.prop(w.id, "WM_STATE")
+
+    def test_one_with_its_own_tray_hides_and_one_without_quits(self):
+        tray = self.window(cls="Tray", closes_after=0, to_tray=True)
+        self.x.key("alt+shift+c")
+        self.wait_calls("Tray window closed")
+        plain = self.window(cls="Plain", closes_after=0)
+        self.x.key("alt+shift+c")
+        self.wait_calls("Plain quit")
+        wait_for(lambda: plain.proc.poll() is not None, what="Plain gone")
+        self.assertIsNone(tray.proc.poll(), "the one in the tray was ended")
+
+    def test_transmission_stays_and_comes_back(self):
+        w = self.transmission()
+        self.x.key("alt+shift+c")
+        wait_for(lambda: not w.mapped() and not self.managed(w), what="its window off the screen")
+        time.sleep(0.3)
+        self.assertIsNone(w.proc.poll(), "it was ended")
+        self.assertNotIn("transmission-gtk window closed", self.sb.calls(), "it was asked to close: it would quit")
+        # started again, on another workspace: there
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.sb.stub("transmission-gtk", LOG_STUB + "exit 1\n")
+        self.sb.run("xm-transmission")
+        wait_for(w.mapped, what="its window back")
+        self.assertEqual(self.x.desktop_of(w.id), 1)
+        self.assertNotIn("transmission-gtk", self.sb.calls(), "a second one was started")
+        self.x.key("alt+shift+c")   # and again, by the same icon
+        wait_for(lambda: not w.mapped(), what="its window off the screen again")
+        self.assertIsNone(w.proc.poll())
+        # Alt+A, to its pop-up's program
+        (self.sb.run_dir / "xm-popups").write_text("5\tTransmission\ttransmission-gtk\n")
+        self.x.key("alt+a")
+        wait_for(w.mapped, what="its window back by Alt+A")
+
+    def test_its_icon_goes_with_it_and_there_is_one(self):
+        w = self.transmission()
+        icon = int(self.x.prop(w.id, "_XM_IN_TRAY"))
+        self.sb.run("xm-transmission", "--icon", timeout=10)   # a second one: exits
+        self.assertEqual(self.x.prop(w.id, "_XM_IN_TRAY"), str(icon))
+        time.sleep(1)
+        alive = lambda: os.path.exists(f"/proc/{icon}") and "Z" not in Path(f"/proc/{icon}/stat").read_text().split()[2]
+        self.assertTrue(alive())
+        w.close()
+        wait_for(lambda: not alive(), what="the icon to go")
+
+    def test_without_its_icon_it_closes(self):
+        """The icon's process gone: hidden, nothing could bring it back."""
+        w = self.transmission()
+        icon = int(self.x.prop(w.id, "_XM_IN_TRAY"))
+        os.kill(icon, signal.SIGKILL)
+        wait_for(lambda: not os.path.exists(f"/proc/{icon}"), what="the icon gone")
+        self.x.key("alt+shift+c")
+        self.wait_calls("transmission-gtk quit")
+
+    def test_hidden_with_its_icon_gone_both_come_back(self):
+        w = self.transmission()
+        icon = int(self.x.prop(w.id, "_XM_IN_TRAY"))
+        self.x.key("alt+shift+c")
+        wait_for(lambda: not w.mapped(), what="its window off the screen")
+        os.kill(icon, signal.SIGKILL)
+        wait_for(lambda: not os.path.exists(f"/proc/{icon}"), what="the icon gone")
+        self.sb.run("xm-transmission")
+        wait_for(w.mapped, what="its window back")
+        wait_for(lambda: self.x.prop(w.id, "_XM_IN_TRAY") not in (None, str(icon)), 5, what="an icon again")
+
+    def test_a_torrent_it_cannot_take_says_so(self):
+        """Its AppArmor profile keeps a second start from handing it over."""
+        self.transmission()
+        self.sb.stub("transmission-gtk", LOG_STUB + 'echo "$GDK_DISABLE" >>"$XM_TEST_LOG"\nexit 1\n')
+        self.sb.run("xm-transmission", "magnet:?xt=1")
+        self.assertIn("transmission-gtk magnet:?xt=1", self.sb.calls())
+        self.assertIn("gl,vulkan", self.sb.calls())
+        self.assertTrue([c for c in self.sb.calls() if c.startswith("xm-notify") and "Torrent not added" in c])
+
+
 class PopupJump(XmonadCase):
     """Alt+A (xm-popjump): to the window of the program the latest pop-up came
     from, wherever it is; Telegram and Claude closed to the tray started again.

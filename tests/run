@@ -116,7 +116,7 @@ python3 - "${files[@]}" >"$out/units" <<'EOF' || { echo "tests/run: could not li
 import sys
 import unittest
 PER_TEST = {"test_xmonad.FrostedPlaceholder", "test_xmonad.ClosePuff", "test_splash.Splash", "test_hardware.Events",
-            "test_xmonad.FirstStarts", "test_xmonad.RealClaude", "test_wallpaper.Fade", "test_splash.ClosesWindows", "test_overview.Overview", "test_overview.Windows", "test_overview.BarInView", "test_sign.SlowStart", "test_sign.EveryProgram", "test_sign.Ghosts"}
+            "test_xmonad.FirstStarts", "test_xmonad.RealClaude", "test_xmonad.TrayPrograms", "test_wallpaper.Fade", "test_splash.ClosesWindows", "test_overview.Overview", "test_overview.Windows", "test_overview.BarInView", "test_sign.SlowStart", "test_sign.EveryProgram", "test_sign.Ghosts"}
 
 def tests(suite):
     for t in suite:

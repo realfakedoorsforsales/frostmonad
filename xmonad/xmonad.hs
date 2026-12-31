@@ -34,7 +34,7 @@ import Data.Char (toLower, toUpper)
 import Data.List (find, isPrefixOf, isSuffixOf)
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Monoid (All (..))
-import System.Directory (doesFileExist, removeFile, renameFile)
+import System.Directory (doesDirectoryExist, doesFileExist, removeFile, renameFile)
 import System.Environment (lookupEnv)
 import System.Exit (exitSuccess)
 
@@ -93,7 +93,7 @@ myKeys c = keymap
         , ("M-z",   run "Dim screen on/off"        "xm-dim toggle")
         , ("M-p",   run "Run a program"            "xm-dmenu run")
         , ("M-S-<Return>", run "Terminal" myTerminal)
-        , ("M-S-c", addName "Close window"         kill)
+        , ("M-S-c", addName "Close window"         closeWindow)
         , ("M-q",   run "Restart xmonad / log out"
                       "xmonad --recompile && xmonad --restart || xm-notify -u critical xmonad 'Recompile failed' 'Run xmonad --recompile in a terminal'")
         -- the session menu's log out: ending only xmonad left xm-events and
@@ -215,6 +215,22 @@ toggleWindow res start = do
           brought <- getAtom "_XM_BROUGHT"
           io $ changeProperty32 d w brought cARDINAL propModeReplace [1]
           windows (W.focusWindow w . W.shiftWin (W.currentTag ws) w)
+
+-- Alt+Shift+C. A window is asked to close, and a program that lives in the
+-- tray (Claude, Telegram) then hides it and stays; one that doesn't
+-- (LibreWolf) quits with its last window. Transmission has no tray of its own
+-- and would quit: xm-transmission draws its icon and marks the window
+-- _XM_IN_TRAY with its own process number, and such a window is only taken off
+-- the screen, as a program hides its own (a puff, then no longer managed), for
+-- the icon to bring back. Not if that process is gone: nothing could.
+closeWindow :: X ()
+closeWindow = withFocused $ \w -> withDisplay $ \d -> do
+  tray <- getAtom "_XM_IN_TRAY"
+  icon <- io $ getWindowProperty32 d tray w
+  held <- case icon of
+    Just [pid] -> io $ doesDirectoryExist ("/proc/" ++ show pid)
+    _          -> pure False
+  if held then io $ withdrawWindow d w (defaultScreen d) else killWindow w
 
 -- Super on its own: pressed and let go within tapTime with no other key in
 -- between shows this workspace's windows (xm-overview windows), or closes what
@@ -674,6 +690,8 @@ myManageHook = composeAll
     -- fullscreen): ewmhFullscreen only sees requests made after mapping, so
     -- it was tiled with the flag set, and its own fullscreen key did nothing
   , isFullscreen             --> fullscreenHook
+    -- its icon in the tray (closeWindow); a second one sees the first and exits
+  , className =? "transmission-gtk" --> (liftX (spawn "xm-transmission --icon") >> idHook)
   ] <> namedScratchpadManageHook scratchpads
 
 -- Apps that ask for fullscreen on their own when they open (Terminator's
@@ -773,7 +791,7 @@ myStartupHook = do
   spawnOnce "systemd-inhibit --what=handle-power-key --who=xmonad --why='Power key opens the session menu' --mode=block sleep infinity"
   spawn (afterWelcome ++ "sleep 2; xm-tray raise")   -- every start and restart: tray above the bar
   spawnOnce (afterWelcome ++ "sleep 2; copyq")   -- after the tray: its icon doesn't come to a later one
-  -- USB drives: mount on plug-in with a pop-up; the bar's USB icon has the menu
+  -- USB drives: mount on plug-in with a pop-up; the bar's folder has the menu
   spawnOnce "udiskie --automount --notify --no-tray"
 
 ------------------------------------------------------------------------

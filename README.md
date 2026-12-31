@@ -88,6 +88,7 @@ use for, and Enter leaves them out. They are `EXTRAS` in `config/settings`, or a
 | `--net-panel` | the net panel (Alt+Ctrl+/) can read connections: a root-owned helper that anyone in the group `sudo` may run **without a password**. It takes no arguments and only reads |
 | `--login-screen` | the login screen shows your wallpaper, blurred, for every user |
 | `--battery-off` | at 1% battery the laptop powers off instead of hibernating |
+| `--torrents` | a torrent or magnet link opens in the Transmission that is running. Ubuntu's AppArmor profile keeps it from handing one to itself: this allows those three messages, for every user |
 | `--amd` | loads `amdgpu` before the disk password and rebuilds the initramfs. Only if AMD graphics start with a black screen |
 | `--kbd-light` | the keyboard light is on (33%) while you type the disk password, then goes back to the level you last had. ASUS laptops only; rebuilds the initramfs |
 
@@ -138,6 +139,7 @@ config/                    other programs' settings (-> ~/.config, ~)
   terminator/              terminal colours: light, in the desktop's purples and colours
   autorandr/postswitch     after a monitor change: wallpaper, night light, bar, tray
   applications/            Transmission's launcher, without the graphics card (it quit at start)
+  dbus-1/                  has Claude stay in the tray when its window closes
   autostart/               keeps picom out of GNOME
   gtk-3.0/  gtk-4.0/       theme, icons, cursor, font for GTK apps (Yaru-magenta)
   xdg-desktop-portal/      GTK portal for the xmonad session (snap apps need it)
@@ -148,6 +150,7 @@ config/                    other programs' settings (-> ~/.config, ~)
     udev/                  keyboard light and battery charge limit without sudo
     upower/                optional: at 1% battery, power off
     sbin/  sudoers.d/      optional: the net panel's root half (-> /usr/local/sbin), allowed without a password
+    apparmor/              optional: a torrent opens in the Transmission that is running
     dracut/                optional: amdgpu from boot on; the keyboard light on at the disk password
     gdm/                   optional: the login screen: blurred wallpaper, ink-splash Ubuntu logo, the desktop's accent, 24 h clock
 tests/                     tests/run, and shoot_*.py (make the pictures and the film in docs/)
@@ -225,8 +228,10 @@ DNS lookups as they happen, and the ports open to the outside.
 - **Pop-ups**: a click on one does what its program offers (Telegram opens
   that chat and comes up), then closes it; right click closes them all.
   **Alt+A** goes to the program of the latest pop-up that came from one, on
-  whatever workspace it is, also after the pop-up has gone; Telegram and
-  Claude closed to the tray are started again, which brings them back.
+  whatever workspace it is, also after the pop-up has gone; Telegram, Claude and
+  Transmission closed to the tray are started again, which brings them back.
+- **Alt+Shift+C** closes a window. A program that lives in the tray goes on there (Claude,
+  Telegram, Transmission); one that doesn't quits with its last window (LibreWolf).
 - **Media keys** go through playerctl, with a pop-up of the track or state;
   mic mute turns the bar's microphone red.
 - **PrtSc** keys use Flameshot; every shot is saved and on the clipboard (Ctrl+V).
@@ -255,7 +260,7 @@ there, a line from 7 on), layout, focused program.
 | Network | download / upload speed | |
 | IP | the active address | copies it |
 | Wi-Fi, Bluetooth | network; device, with headset battery when reported | left: pick a network or device · right: radio on/off |
-| USB | only while a drive is in | open, mount or eject |
+| Folder | only while a USB drive, a memory card or a phone (set to file transfer) is in | open, mount or eject |
 | Volume | | left: mute · right: pick the output (speakers, headset) · scroll: up/down |
 | Microphone | red while muted | mute on/off |
 | Battery | `/80` while the charge limit is on | left: details (time left, power draw, health) · right: charge limit 80% ↔ 100% |
@@ -263,7 +268,7 @@ there, a line from 7 on), layout, focused program.
 | Bell | do not disturb, red while on | on/off |
 | Keyboard layout | next to the clock | |
 | Clock | | calendar; scroll for other months |
-| Tray | | |
+| Tray | Claude, Telegram, Transmission, CopyQ... | |
 
 - During fullscreen video the bar and tray hide; **Alt+B** closes them or brings them back.
 - **Alt+Tab** during fullscreen video shows the window you go to over the video, in its
@@ -359,8 +364,9 @@ soon as it's done, with its time, and nothing is ever cut.
 
 - **Wi-Fi passwords:** when a network needs one, `xm-wifi-agent` asks in a small
   dialog (no tray icon). Password networks only; enterprise logins aren't handled.
-- **USB drives** mount on their own (`udiskie`), with a pop-up. While one is
-  plugged in, a USB icon on the bar opens a menu to open, mount or eject it (`xm-usb`).
+- **USB drives** and memory cards mount on their own (`udiskie`), with a pop-up; a phone is
+  mounted when you open it (choose file transfer on it first). While one is plugged in, a
+  folder on the bar opens a menu to open, mount or eject it (`xm-usb`).
 
 <details>
 <summary><b>Every script in <code>bin/</code></b></summary>
@@ -380,7 +386,7 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-login-image` | the login screen's background (GDM): the wallpaper, blurred and darkened, in `/var/lib/xm-login/`; `xm-wallpaper` remakes it after every change and at login |
 | `xm-media` | media keys: play/pause, next, previous, with a pop-up |
 | `xm-dnd` | do not disturb (Alt+Shift+n, bell on the bar): dunst pause level 50; the lock uses 100 and puts it back |
-| `xm-popjump` | Alt+A: to the latest pop-up's program (its window, or Telegram / Claude started again); dunst runs it for every pop-up to note which program it came from; the window zooms in as you land |
+| `xm-popjump` | Alt+A: to the latest pop-up's program (its window, or Telegram / Claude / Transmission started again); dunst runs it for every pop-up to note which program it came from; the window zooms in as you land |
 | `xm-session` | session menu on the power key |
 | `xm-splash` | the welcome screen (started by `~/.xsessionrc` before xmonad; waits for xmonad, the wallpaper, picom, `xm-loading` and the programs xmonad starts on this display; `xm-splash pending` lists what is still missing; the bar, the tray and CopyQ start once it is gone: they wait for the lock it holds; its picture comes up out of X's black start in 0.3 s on the root window, before GTK loads, and stays the root background until the wallpaper comes, so neither the start nor picom's first frames are black) and the goodbye screen; the Haskell logo is drawn on the login screen's picture at login and undrawn before reboot or shut down runs (X stops ~25 ms into it, and the panel keeps the last frame until the power goes), or while log out closes the programs, a GHCi prompt under it saying which (`xm-logo`); both above every window (back on top the moment another shows), fading (drawn see-through, clear of frost.glsl's band). Before it, every window is asked to close and puffs (10 s at most; nothing is closed if logind would refuse the power off); under it, programs still quitting get 10 s, then a SIGTERM and 5 s more. Log out does that to all of the session's programs (then killed), then has xmonad exit, and GDM brings the login screen |
 | `xm-bar` | Alt+B: close / bring back the bar and tray; hides them during fullscreen video |
@@ -390,9 +396,10 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-calendar`, `xm-battery` | clock and battery pop-ups; `xm-battery last-minute`: the countdown at 2% (started by `xm-events`) |
 | `xm-volume`, `xm-dnd`, `xm-power` on the bar | the bar shows properties of the root window (`_XM_VOL`, `_XM_MIC`, `_XM_DND`, `_XM_POWER`) that these set after every change, ours or (through `xm-events`) one made elsewhere |
 | `xm-claude` | starts Claude with its white tray icon (Super+C) |
+| `xm-transmission` | starts Transmission without the graphics card, or brings its window back; `--icon` (started by xmonad with its window) is its tray icon, which Ubuntu's build lacks, and marks the window so that Alt+Shift+C only hides it |
 | `xm-nvrun` | run a program on the NVIDIA card (`xm-nvrun PROGRAM`) |
 | `xm-wifi-agent` | Wi-Fi password agent for NetworkManager (zenity dialog, no icon) |
-| `xm-usb`, `xm-usb-menu` | USB icon on the bar while a drive is in (bash answers "none" without starting Python); open / mount / eject menu |
+| `xm-usb`, `xm-usb-menu` | folder on the bar while a USB drive, memory card, phone or camera is in (bash answers "none" and "a phone" without starting Python), a pop-up as a phone comes or goes; open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off; the bar reads a cache that `xm-events` refreshes on every change (at most 30 s old) |
 | `xm-wallpaper`, `xm-wallpaper-fade` | feh + nsxiv: pick (m to mark, q to apply), next / prev, random, restore at login; changes crossfade; images in `~/Pictures/Wallpapers`; the red tree until you pick one |
 | `xm-ip`, `xm-net` | active IP (click copies it); download/upload speed (click: the net panel) |
@@ -445,7 +452,7 @@ replaced by a stub that only records what would have run.
 | File | Checks |
 |---|---|
 | `test_static.py` | shellcheck and pyflakes, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), the net panel (what the root half streams turned into its rows, the same toggle code in both windows, both on glass, the root half installed root-owned and allowed alone, refusing arguments), the login screen's GDM file and its folder, settings you chose (picom, bar/tray match, the layout next to the clock, Terminator light and every colour readable on it, Claude pop-ups 30 s, a click on a pop-up doing its action, volume / mic / bell / power profile on the bar from root window properties, not timers) |
-| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys (never onto the drop-down terminal's hidden workspace), a program asking for fullscreen before it opens, the help window brought over by a held key staying (the real one) or from the other monitor staying visible, Alt+Tab through the windows, Alt+A to the latest pop-up's program (on another workspace, newest first, by class or desktop entry, started again when closed to the tray, a pop-up when there is none), Alt+/ and Alt+Ctrl+/ starting one window however long they're held, the next press marking it to close, one on another workspace brought here (fading in again), both floating in the middle, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), Alt+Tab shows one over the video and goes back (pop-ups stay above, the mouse alone doesn't swap them), the keyboard back on the focused window once Flameshot closes, and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float, the frosted placeholder (0.3 s at least, until drawn and quiet, also while a program keeps drawing, 2 s at most, then a stepped fade; btop's terminal until btop draws, with the real Terminator too; Claude until its page is there, the real one offline and on a connection that hangs too; LibreWolf and Claude started together, on a weak connection, left for another workspace while they load; a puff where a program closes a window, none on a workspace switch, behind fullscreen or for the help window and net panel (they fade out); programs can't move themselves to a workspace, see-through menus without picom's shadow (opaque ones with it), when hidden, after a crashed watcher; nothing frosted without the watcher; the help window and net panel hidden until drawn, then faded in) |
+| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys (never onto the drop-down terminal's hidden workspace), a program asking for fullscreen before it opens, the help window brought over by a held key staying (the real one) or from the other monitor staying visible, Alt+Tab through the windows, Alt+A to the latest pop-up's program (on another workspace, newest first, by class or desktop entry, started again when closed to the tray, a pop-up when there is none), Alt+Shift+C (a program with a tray stays, one without quits, Transmission hidden and brought back by its icon's script, closed for real if that icon is gone), Alt+/ and Alt+Ctrl+/ starting one window however long they're held, the next press marking it to close, one on another workspace brought here (fading in again), both floating in the middle, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), Alt+Tab shows one over the video and goes back (pop-ups stay above, the mouse alone doesn't swap them), the keyboard back on the focused window once Flameshot closes, and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float, the frosted placeholder (0.3 s at least, until drawn and quiet, also while a program keeps drawing, 2 s at most, then a stepped fade; btop's terminal until btop draws, with the real Terminator too; Claude until its page is there, the real one offline and on a connection that hangs too; LibreWolf and Claude started together, on a weak connection, left for another workspace while they load; a puff where a program closes a window, none on a workspace switch, behind fullscreen or for the help window and net panel (they fade out); programs can't move themselves to a workspace, see-through menus without picom's shadow (opaque ones with it), when hidden, after a crashed watcher; nothing frosted without the watcher; the help window and net panel hidden until drawn, then faded in) |
 | `test_overview.py` | the overview (the real one): a tap of Super opens the windows' view, two quick ones the workspaces and nothing else first (not two slow ones, nor with a key between), Super+letter or Super held long doesn't, also with Num Lock on; the windows starting from their places and ending there to the pixel, all by one scale in the order they stood, never over the bar (the blur goes on round it), live, those hidden behind a full one too, the mouse not taking the focus from the picked one; sliding on to another workspace's windows and back, quickly too, over an empty one, from an empty one (also on a second monitor), a window taken along; the bar there on every workspace without a blink, also over a fullscreen window, and clicks on it its own; every workspace pictured as it last looked, hidden ones too; two in the middle, one see-through at each side; arrows, the wheel, Enter, clicks, Escape and Super; the mouse beside it not taking the arrow keys away; the keys still working after a screenshot of it; no pictures without the watcher |
 | `test_glass.py` | the help window, net panel, night light, theme and workspaces, the real ones through a real picom: each appears once and disappears once (no puff after its fade, no frame of it coming back), closed by Escape, Enter or its own key; the net panel also as its first numbers come |
 | `test_sign.py` | the Haskell logo with its GHCi prompt: as wide as the prompt at every size, nothing drawn outside its area, no jump as it loops, lit in turn or drawn, programs' names; through a real picom, over a slow start only, or every program with the experiment on (a dialog only if slow), one each, in the window's middle, finishing its stroke once the frost goes, gone at once with the window or its workspace, under dialogs and pop-ups, clicks passing through, none on a small window or without picom; programs that look loaded before they are: learned from their first start, held till their window shows something or 8 s, a terminal (empty, and stays so) not, nor a browser's private window (the real LibreWolf's too) |

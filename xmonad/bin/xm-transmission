@@ -1,0 +1,149 @@
+#!/usr/bin/python3
+"""Transmission, living in the tray as Telegram and Claude do.
+
+    xm-transmission [TORRENT...]   start it; already running: its window comes
+                                   back (its launcher and Alt+A run this)
+    xm-transmission --icon         its icon in the tray, for as long as it runs
+                                   (xmonad starts it as its window opens)
+
+Ubuntu's Transmission has no icon of its own: its GTK 4 build has the setting
+("Show Transmission icon in the notification area") and nothing behind it. So
+this draws one: a click brings its window back or goes to it, a right click has
+Quit. The window is marked _XM_IN_TRAY (this program's number), and Alt+Shift+C
+then only takes it off the screen (closeWindow in xmonad.hs); torrents go on.
+Its own ways to quit still do, and so does logging out.
+
+It is started without the graphics card, as its AppArmor profile refuses it
+/dev/dri: see config/applications/transmission-gtk.desktop. The same profile
+keeps a second start from handing its torrent to the running one, unless
+install.sh added its rule (--torrents): without it a pop-up says how to add it.
+"""
+import fcntl
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CLASS = "transmission-gtk"
+ICON = "\U000F01DA"
+# started from a program that doesn't have ~/.local/bin in its PATH (Files)
+os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + ":" + os.path.dirname(os.path.abspath(__file__))
+
+
+def out(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout
+
+
+def prop(w, name):
+    text = out("xprop", "-id", w, name)
+    return text.split("=", 1)[1].strip() if "=" in text else ""
+
+
+def window():
+    """Its main window, shown or not: the first real one that isn't a dialog
+    (GTK has a hidden helper window of the same class, without a type)."""
+    for w in sorted(out("xdotool", "search", "--class", f"^{CLASS}$").split(), key=int):
+        if prop(w, "_NET_WM_WINDOW_TYPE") and "window id" not in out("xprop", "-id", w, "WM_TRANSIENT_FOR"):
+            return w
+    return None
+
+
+def managed(w):
+    """xmonad has it, on whatever workspace: not in the tray."""
+    ids = re.findall(r"0x[0-9a-f]+", out("xprop", "-root", "_NET_CLIENT_LIST"))
+    return int(w) in (int(i, 16) for i in ids)
+
+
+def show(w):
+    if not managed(w):
+        subprocess.run(["xdotool", "windowmap", w], check=False)
+    elif out("xdotool", "getactivewindow").strip() != w:   # as xm-popjump: the window grows as you land
+        subprocess.run(["xprop", "-id", w, "-f", "_XM_JUMP", "32c", "-set", "_XM_JUMP", "1"], check=False)
+        time.sleep(0.04)
+        subprocess.run(["xprop", "-id", w, "-f", "_XM_JUMP_GO", "32c", "-set", "_XM_JUMP_GO", "1"], check=False)
+
+
+def icon_runs(w):
+    """The window's mark names an icon that is still there."""
+    pid = prop(w, "_XM_IN_TRAY")
+    try:
+        return pid.isdigit() and b"xm-transmission" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+
+
+def start(args):
+    program = ["env", "GDK_DISABLE=gl,vulkan", CLASS, *args]
+    w = window()
+    if w is None:
+        os.execvp(program[0], program)
+    if not icon_runs(w):   # hidden with its icon gone: both back
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--icon"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    show(w)
+    if [a for a in args if not a.startswith("-")] and subprocess.run(program, check=False).returncode:
+        subprocess.run(["xm-notify", "-u", "normal", "transmission", f"{ICON}  Torrent not added",
+                        "Transmission is running and can't be handed one: "
+                        "in its window, Ctrl+O adds a file, Ctrl+U a link"], check=False)
+
+
+def icon():
+    # one at a time: xmonad starts this for every window of Transmission's,
+    # its dialogs too, and again each time the window comes back
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xm-transmission.lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    w = window()
+    pid = prop(w, "_NET_WM_PID") if w else ""
+    if not pid.isdigit() or icon_runs(w):
+        return
+    try:
+        gone = os.pidfd_open(int(pid))
+    except OSError:
+        return
+
+    import gi   # after the check: GTK takes ~0.2 s to load
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk, Gdk   # Gtk first: Gdk alone would load GTK 4's
+
+    status = Gtk.StatusIcon()
+    status.set_title("Transmission")
+    status.set_tooltip_text("Transmission")
+
+    def draw(_status, size):
+        """White, as Claude's: the bar is black."""
+        theme, white = Gtk.IconTheme.get_default(), Gdk.RGBA(1, 1, 1, 1)
+        found = theme.lookup_icon("transmission-gtk-symbolic", size, Gtk.IconLookupFlags.FORCE_SIZE)
+        if found:
+            status.set_from_pixbuf(found.load_symbolic(white, None, None, None)[0])
+        else:
+            status.set_from_icon_name("transmission-gtk")
+        return True
+
+    menu = Gtk.Menu()
+    for label, act in (("Open Transmission", lambda _i: show(w)),
+                       ("Quit", lambda _i: os.kill(int(pid), signal.SIGTERM))):
+        item = Gtk.MenuItem(label=label)
+        item.connect("activate", act)
+        menu.append(item)
+    menu.show_all()
+    status.connect("size-changed", draw)
+    status.connect("activate", lambda _s: show(w))
+    status.connect("popup-menu", lambda s, button, when: menu.popup(None, None, Gtk.StatusIcon.position_menu,
+                                                                    s, button, when))
+    draw(status, 22)
+    # only now that there is an icon: with the mark, Alt+Shift+C hides the window
+    subprocess.run(["xprop", "-id", w, "-f", "_XM_IN_TRAY", "32c", "-set", "_XM_IN_TRAY", str(os.getpid())], check=False)
+    lock.close()
+    GLib.io_add_watch(gone, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN, lambda *_: Gtk.main_quit())
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--icon"]:
+        icon()
+    else:
+        start(sys.argv[1:])

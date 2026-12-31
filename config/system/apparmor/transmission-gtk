@@ -1,0 +1,20 @@
+# Transmission's AppArmor profile (/etc/apparmor.d/transmission, Ubuntu's)
+# keeps it from talking to itself: a torrent or magnet link opened while it
+# runs starts it a second time, and that one may not hand it to the first
+# ("Failed to register: ... An AppArmor policy prevents this sender"), so
+# nothing opened. These are the three messages it takes, and no other: what
+# are you, open this, show yourself. Only between Transmission and Transmission.
+# Installed to /etc/apparmor.d/local/ by install.sh (--torrents), which the
+# profile reads; for every user.
+dbus (send, receive)
+     bus=session
+     path=/com/transmissionbt/transmission{,_*}
+     interface=org.gtk.Actions
+     member=DescribeAll
+     peer=(label=transmission-gtk),
+dbus (send, receive)
+     bus=session
+     path=/com/transmissionbt/transmission{,_*}
+     interface=org.gtk.Application
+     member={Activate,Open}
+     peer=(label=transmission-gtk),

@@ -8,6 +8,7 @@
 #   config/gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
 #   config/applications/*.desktop          -> ~/.local/share/applications/ (Transmission: without the
 #                                             graphics card, which its AppArmor profile refuses)
+#   config/dbus-1/*.service                -> ~/.local/share/dbus-1/services/ (Claude stays in the tray)
 #   config/autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
 #   config/bash/history.bash               -> ~/.config/bash/ (loaded by a line added to ~/.bashrc)
 #   config/x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
@@ -29,6 +30,8 @@
 #                                                    light on at the disk password)
 #   --login-screen  config/system/gdm/*           -> /etc/gdm3/, linked into GDM's settings (login
 #                                                    screen: blurred wallpaper, logo), /var/lib/xm-login/
+#   --torrents      config/system/apparmor/*      -> /etc/apparmor.d/local/ (a torrent opens in the
+#                                                    Transmission that is running)
 # What is yours (layouts, place, programs, extras) comes from config/settings,
 # made from config/settings.example the first time.
 # An existing, different file or folder is moved to NAME.bak-DATE first.
@@ -56,7 +59,7 @@ sysfs=${XM_SYS:-/sys}    # and their fake /sys
 manifest=~/.config/.xm-installed   # paths this script installed: replaced without a backup
 
 usage() {
-  echo "usage: ./install.sh [--setup] [--font] [--session] [--no-apt] [--amd] [--kbd-light] [--login-screen] [--net-panel] [--battery-off] [--force]
+  echo "usage: ./install.sh [--setup] [--font] [--session] [--no-apt] [--amd] [--kbd-light] [--login-screen] [--net-panel] [--battery-off] [--torrents] [--force]
        ./install.sh --check
        ./install.sh --uninstall [--no-apt] [--force]"
 }
@@ -68,7 +71,7 @@ for arg; do
     --no-apt) apt=0 ;;
     --check) mode=check ;;
     --uninstall) mode=uninstall ;;
-    --amd|--kbd-light|--login-screen|--net-panel|--battery-off) asked+=("${arg#--}") ;;
+    --amd|--kbd-light|--login-screen|--net-panel|--battery-off|--torrents) asked+=("${arg#--}") ;;
     --setup) setup=1 ;;
     --font) font=1 ;;
     --session) session=1 ;;
@@ -93,7 +96,7 @@ packages=(
   suckless-tools terminator           # dmenu (launcher and every menu), the terminal (also python3-gi-cairo for the glass windows)
   nethogs                             # net panel (Alt+Ctrl+/): speed per program
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
-  udiskie                             # USB drives: auto-mount, eject from the tray
+  udiskie                             # USB drives: auto-mount
   mesa-va-drivers vainfo              # AMD hardware video decoding (VA-API), check tool
   desktop-file-utils                  # which files the launchers in your home open (launcher_types)
   python3-pil                         # wallpaper fade, lock and login images (xm-wallpaper-fade, xm-lock-image, xm-login-image)
@@ -127,7 +130,7 @@ settings() {
   [[ $LOCATION =~ $place_like ]] || bad "LOCATION=$LOCATION isn't like 52.2:21.0"
   read_theme
   for e in "${EXTRAS[@]}"; do
-    [[ $e =~ ^(amd|kbd-light|login-screen|net-panel|battery-off)$ ]] || bad "EXTRAS has no part called $e"
+    [[ $e =~ ^(amd|kbd-light|login-screen|net-panel|battery-off|torrents)$ ]] || bad "EXTRAS has no part called $e"
   done
 }
 
@@ -324,6 +327,8 @@ questions() {
    the group sudo may run one small reading program as root, without a password. Add it?"
     [login-screen]="Show your wallpaper, blurred, on the login screen (for everyone on this computer)?"
     [battery-off]="At 1% battery power off, rather than hibernate?"
+    [torrents]="Let a torrent or magnet link open in the Transmission that is running? Its AppArmor
+   profile keeps it from that; this allows it, for everyone on this computer."
     [amd]="Load the AMD graphics driver before the disk password? Only if you know a black
    screen there; it rebuilds the boot image."
     [kbd-light]="Light the keyboard while you type the disk password? It rebuilds the boot image.")
@@ -384,7 +389,7 @@ EOF
   done
 
   echo "5. Optional, none of it needed:"
-  for e in net-panel login-screen battery-off amd kbd-light; do
+  for e in net-panel login-screen battery-off torrents amd kbd-light; do
     fits "$e" || continue
     n=n; [[ " ${EXTRAS[*]} " != *" $e "* ]] || n=y
     if yes_to " - ${about[$e]}" "$n"; then extras+=("$e"); fi
@@ -438,6 +443,7 @@ fits() {
     kbd-light) [[ -e $sysfs/class/leds/asus::kbd_backlight ]] ;;
     login-screen) [[ -d $root/etc/gdm3 ]] ;;
     battery-off) compgen -G "$sysfs/class/power_supply/BAT*" >/dev/null ;;
+    torrents) [[ -e $root/etc/apparmor.d/transmission ]] && command -v transmission-gtk >/dev/null ;;
   esac
 }
 
@@ -491,6 +497,7 @@ copies() {
     "$src/xmonad/build" ~/.config/xmonad/build \
     "$(pick xmonad/xmobar)" ~/.config/xmobar \
     "$cfg/applications/transmission-gtk.desktop" ~/.local/share/applications/transmission-gtk.desktop \
+    "$cfg/dbus-1/org.kde.StatusNotifierWatcher.service" ~/.local/share/dbus-1/services/org.kde.StatusNotifierWatcher.service \
     "$cfg/autostart/picom.desktop" ~/.config/autostart/picom.desktop \
     "$cfg/gtk-3.0/settings.ini" ~/.config/gtk-3.0/settings.ini \
     "$cfg/gtk-4.0/settings.ini" ~/.config/gtk-4.0/settings.ini \
@@ -532,7 +539,8 @@ system_files() {
     login-screen "$cfg/system/gdm/xm-login-logo.png" "$root/etc/gdm3/xm-login-logo.png" 644 \
     login-screen "$cfg/system/gdm/xm-login-screen" "$root/etc/gdm3/xm-login-screen.dconf" 644 \
     net-panel "$cfg/system/sbin/xm-netwatch-feed" "$root/usr/local/sbin/xm-netwatch-feed" 755 \
-    net-panel "$cfg/system/sudoers.d/xm-netwatch" "$root/etc/sudoers.d/xm-netwatch" 440
+    net-panel "$cfg/system/sudoers.d/xm-netwatch" "$root/etc/sudoers.d/xm-netwatch" 440 \
+    torrents "$cfg/system/apparmor/transmission-gtk" "$root/etc/apparmor.d/local/transmission-gtk" 644
 }
 
 wanted() { # part
@@ -600,6 +608,8 @@ check() {
 # version before it noted them (they all name install.sh).
 system_ours() { listed "$1" || sudo grep -qsF install.sh "$1"; }
 
+load_transmission() { sudo apparmor_parser -r "$root/etc/apparmor.d/transmission"; }
+
 install_system() {
   local part from to perm changed=' ' f p link=$root/usr/share/gdm/dconf/95-xm-login-screen
   local login_dir=$root/var/lib/xm-login
@@ -614,11 +624,17 @@ install_system() {
       echo "!! kbd-light: no ASUS keyboard light here, left out"; continue
     elif [[ $part == login-screen && ! -d $root/etc/gdm3 ]]; then
       echo "!! login-screen: GDM isn't installed, left out"; continue
+    elif [[ $part == torrents && ! -e $root/etc/apparmor.d/transmission ]]; then
+      echo "!! torrents: no AppArmor profile holds Transmission back here, left out"; continue
     fi
     if sudo cmp -s "$from" "$to"; then list "$to"; continue; fi
     # a file in sudoers.d that doesn't parse breaks sudo itself: check first
     if [[ $to == */sudoers.d/* ]] && ! sudo visudo -c -f "$from" >/dev/null; then
       echo "!! $from doesn't parse (visudo -c -f): not installed, the net panel can't read"; continue
+    fi
+    # AppArmor's place for your own rules: moved away, they no longer held
+    if [[ $part == torrents ]] && sudo test -e "$to" && ! system_ours "$to"; then
+      echo "!! torrents: $to has rules of yours, left as it is: add those of $from to it"; continue
     fi
     if sudo test -e "$to" && ! system_ours "$to"; then
       sudo mv "$to" "$to.bak-$stamp"
@@ -649,6 +665,15 @@ install_system() {
   fi
   # UPower reads its drop-in folder at start
   if [[ $changed == *" battery-off:"* ]]; then sudo systemctl restart upower; fi
+  # A running Transmission gets the rule at once. A profile that doesn't load
+  # would leave it without one from the next boot on: out with the rule, then.
+  if [[ $changed == *" torrents:"* ]] && ! load_transmission; then
+    f=$root/etc/apparmor.d/local/transmission-gtk
+    sudo rm -f "$f"
+    grep -vxF "$f" "$manifest" >"$manifest.tmp" || true; mv "$manifest.tmp" "$manifest"
+    load_transmission || true
+    echo "!! torrents: Transmission's AppArmor profile doesn't load with the rule, taken out again" >&2
+  fi
 
   # amdgpu, the keyboard light in the initramfs (see the files). Ubuntu builds it with dracut:
   # update-initramfs is dracut's wrapper and /etc/initramfs-tools is unused.
@@ -680,7 +705,7 @@ install_system() {
     fi
   fi
 
-  for p in amd kbd-light login-screen net-panel battery-off; do
+  for p in amd kbd-light login-screen net-panel battery-off torrents; do
     wanted "$p" || echo "   left out (config/settings says what it does): --$p"
   done
 }
@@ -712,6 +737,9 @@ uninstall_system() {
   done 3< <(system_files)
   if [[ $gone == *.rules* ]]; then sudo udevadm control --reload; fi
   if [[ $gone == *" battery-off:"* ]]; then sudo systemctl restart upower; fi
+  if [[ $gone == *" torrents:"* ]] && ! load_transmission; then
+    echo "!! Transmission's AppArmor profile didn't load: sudo apparmor_parser -r /etc/apparmor.d/transmission" >&2
+  fi
   if [[ $gone == *" amd:"* || $gone == *" kbd-light:"* ]]; then
     echo '   rebuilding the initramfs of every installed kernel'
     sudo update-initramfs -u -k all || echo "!! the initramfs rebuild failed (is /boot full?): sudo update-initramfs -u -k all" >&2
@@ -747,6 +775,7 @@ uninstall_home() {
     if [[ $path == */share/applications/*.desktop ]]; then launcher_types; fi
     case ${path%/*} in
       ~|~/.config|~/.local/bin) ;;
+      */dbus-1/services) rmdir --ignore-fail-on-non-empty "${path%/*}" "${path%/*/*}" 2>/dev/null || true ;;
       *) rmdir --ignore-fail-on-non-empty "${path%/*}" 2>/dev/null || true ;;
     esac
   done <"$manifest"
@@ -843,6 +872,12 @@ touch "$manifest"
 
 put() { # source destination
   local from=$1 to=$2 new=0
+  # the same already: left alone. picom starts itself again when its files are
+  # written, changed or not: the whole screen is drawn anew for nothing.
+  if [[ -e $to && ! -L $to ]] && diff -rq "$from" "$to" >/dev/null 2>&1 && [[ ! -x $from || -x $to ]]; then
+    list "$to"
+    return 0
+  fi
   if [[ -f $to && -f $from ]] && ! cmp -s "$from" "$to"; then new=1; fi
   if listed "$to"; then
     :   # ours
@@ -871,6 +906,8 @@ while IFS=$'\t' read -r from to; do
   put "$from" "$to"
 done < <(copies)
 launcher_types
+# the session's bus only looks again by itself in folders there since its start
+busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null 2>&1 || true
 # scripts this script put there before and the repo no longer has (xm-keys)
 while read -r path; do
   if [[ $path == "$HOME"/.local/bin/xm-* && ! -e $src/xmonad/bin/${path##*/} ]]; then

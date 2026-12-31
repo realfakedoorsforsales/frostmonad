@@ -1,0 +1,12 @@
+# There is a tray here (xm-tray), but the classic one: X's, not the D-Bus kind
+# this name stands for. Claude, told it is on GNOME for its white icon
+# (xm-claude), asks for that kind as its window closes, and where nobody could
+# provide it, it quits instead of staying in the tray (since December 2026, "this
+# desktop shows no tray icon" in its log). With this file somebody could; the
+# start fails at once, so programs, Claude too, use the classic tray as before.
+# On a desktop that has the D-Bus kind (Ubuntu's own) the name is taken, and
+# this is never read.
+# Installed to ~/.local/share/dbus-1/services/.
+[D-BUS Service]
+Name=org.kde.StatusNotifierWatcher
+Exec=/bin/false

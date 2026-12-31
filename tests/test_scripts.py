@@ -1762,6 +1762,8 @@ class InstallScript(InstallBase):
         "config/gtk-4.0/settings.ini": ".config/gtk-4.0/settings.ini",
         "config/autorandr/postswitch": ".config/autorandr/postswitch",
         "config/applications/transmission-gtk.desktop": ".local/share/applications/transmission-gtk.desktop",
+        "config/dbus-1/org.kde.StatusNotifierWatcher.service":
+            ".local/share/dbus-1/services/org.kde.StatusNotifierWatcher.service",
         "config/autostart/picom.desktop": ".config/autostart/picom.desktop",
         "config/xdg-desktop-portal/xmonad-portals.conf": ".config/xdg-desktop-portal/xmonad-portals.conf",
         "config/bash/history.bash": ".config/bash/history.bash",
@@ -1789,6 +1791,24 @@ class InstallScript(InstallBase):
         cache = (self.sb.home / ".local/share/applications/mimeinfo.cache").read_text()
         for kind in ("application/x-bittorrent", "x-scheme-handler/magnet"):
             self.assertRegex(cache, rf"(?m)^{kind}=transmission-gtk\.desktop;$")
+
+    def test_the_transmission_launcher_hands_over_what_it_opens(self):
+        """Through a shell, as ~/.local/bin isn't in every program's PATH: a
+        torrent's name comes out whole, spaces, quotes and all."""
+        self.install()
+        got = self.sb.root / "got"
+        ours = self.sb.home / ".local/bin/xm-transmission"
+        ours.write_text(f'#!/bin/sh\nprintf "%s\\n" "$#" "$@" >"{got}.new"; mv "{got}.new" "{got}"\n')
+        torrent = self.sb.root / "it's a $HOME \"torrent\".torrent"
+        torrent.touch()
+        launcher = self.sb.home / ".local/share/applications/transmission-gtk.desktop"
+        self.sb.stub("transmission-gtk")   # TryExec
+        for args, expected in (([torrent], ["1", str(torrent)]), ([], ["0"])):
+            got.unlink(missing_ok=True)
+            r = self.sb.run("gio", "launch", launcher, *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            wait_for(got.exists, what="the script")
+            self.assertEqual(got.read_text().splitlines(), expected)
 
     def test_your_own_different_file_is_kept_beside_it(self):
         mine = self.sb.home / ".config/dunst"
@@ -1972,6 +1992,20 @@ class InstallSettings(InstallBase):
         self.install()
         self.assertNotIn("%battery%", self.installed(".config/xmobar/xmobarrc"))
 
+    def test_what_is_the_same_is_left_alone(self):
+        """picom starts itself again when its files are written, also on an
+        install that changed nothing of it."""
+        self.install()
+        folder = self.sb.home / ".config/picom"
+        script = self.sb.home / ".local/bin/xm-net"
+        before = [p.stat().st_ino for p in (folder, folder / "picom.conf")]
+        script.chmod(0o644)
+        (self.sb.home / ".config/dunst/dunstrc").write_text("changed\n")
+        self.install()
+        self.assertEqual([p.stat().st_ino for p in (folder, folder / "picom.conf")], before)
+        self.assertTrue(os.access(script, os.X_OK), "a script that lost its x bit stays without")
+        self.assertNotEqual(self.installed(".config/dunst/dunstrc"), "changed\n")
+
     def test_a_file_keeps_its_time_so_xmonad_is_not_rebuilt(self):
         self.install()
         hs = self.sb.home / ".config/xmonad/xmonad.hs"
@@ -1989,6 +2023,7 @@ case $1 in
   install) shift; [ "$1 $2 $3 $4 $5" = "-D -o root -g root" ] && { shift 5; set -- -D "$@"; }; exec install "$@" ;;
   cmp|test|grep|mv|rm|ln) exec "$@" ;;
   update-initramfs) exit "${XM_TEST_INITRAMFS:-0}" ;;
+  apparmor_parser) exit "${XM_TEST_APPARMOR:-0}" ;;
 esac
 exit 0
 """
@@ -1997,15 +2032,17 @@ exit 0
              "login-screen": ["etc/gdm3/xm-login-screen.dconf", "etc/gdm3/xm-login-logo.png",
                               "usr/share/gdm/dconf/95-xm-login-screen", "var/lib/xm-login"],
              "net-panel": ["usr/local/sbin/xm-netwatch-feed", "etc/sudoers.d/xm-netwatch"],
-             "battery-off": ["etc/UPower/UPower.conf.d/70-xm-critical.conf"]}
+             "battery-off": ["etc/UPower/UPower.conf.d/70-xm-critical.conf"],
+             "torrents": ["etc/apparmor.d/local/transmission-gtk"]}
     BASE = ["etc/X11/xorg.conf.d/00-keyboard.conf", "etc/X11/xorg.conf.d/30-touchpad.conf",
             "etc/udev/rules.d/91-kbd-backlight-video.rules", "etc/udev/rules.d/92-battery-limit-video.rules"]
 
     def setUp(self):
         super().setUp()
         self.sb.stub("sudo", self.SUDO)
-        for d in ("etc/gdm3", "usr/share/gdm/dconf"):
+        for d in ("etc/gdm3", "usr/share/gdm/dconf", "etc/apparmor.d"):
             (self.fake / d).mkdir(parents=True)
+        (self.fake / "etc/apparmor.d/transmission").touch()
         (self.sb.root / "sys/bus/pci/drivers/amdgpu").mkdir(parents=True)
         (self.sb.root / "sys/class/leds/asus::kbd_backlight").mkdir(parents=True)
 
@@ -2024,7 +2061,7 @@ class InstallSystem(SystemBase):
             self.assertIn(f"left out (config/settings says what it does): --{part}", out)
         calls = "\n".join(self.sb.calls())
         self.assertIn("sudo apt-get install -y xmonad", calls)
-        for never in ("update-initramfs", "generate-config", "visudo", "restart upower"):
+        for never in ("update-initramfs", "generate-config", "visudo", "restart upower", "apparmor_parser"):
             self.assertNotIn(never, calls)
 
     def test_each_option_adds_its_part_alone(self):
@@ -2049,8 +2086,40 @@ class InstallSystem(SystemBase):
         self.sb.clear_calls()
         self.install("--force")
         again = "\n".join(self.sb.calls())
-        for never in ("sudo install", "sudo mv", "update-initramfs", "restart upower", "generate-config"):
+        for never in ("sudo install", "sudo mv", "update-initramfs", "restart upower", "generate-config", "apparmor_parser"):
             self.assertNotIn(never, again)
+
+    def test_the_torrent_rule_loads_or_goes_again(self):
+        """Loaded as it is put there and as it is taken out; one that doesn't
+        load would leave Transmission without its profile."""
+        rule, = self.EXTRA["torrents"]
+        load = f"sudo apparmor_parser -r {self.fake}/etc/apparmor.d/transmission"
+        self.install("--torrents")
+        self.assertEqual(self.sb.calls().count(load), 1)
+        self.sb.clear_calls()
+        self.assertEqual(self.script("--uninstall").returncode, 0)
+        self.assertEqual((self.there([rule]), self.sb.calls().count(load)), ([], 1))
+        self.sb.env["XM_TEST_APPARMOR"] = "1"
+        r = self.script("--torrents")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("doesn't load with the rule", r.stderr)
+        self.assertEqual(self.there([rule]), [])
+        self.assertNotIn(rule, self.installed(".config/.xm-installed"), "a later one of yours would count as ours")
+
+    def test_your_own_apparmor_rules_stay(self):
+        """That file is AppArmor's place for them: not moved away as others."""
+        mine = self.fake / self.EXTRA["torrents"][0]
+        mine.parent.mkdir()
+        mine.write_text("/mnt/films/** rw,\n")
+        self.assertIn("rules of yours", self.install("--torrents"))
+        self.assertEqual(self.script("--uninstall").returncode, 0)
+        self.assertEqual(mine.read_text(), "/mnt/films/** rw,\n")
+        self.assertEqual([p.name for p in mine.parent.iterdir()], [mine.name])
+
+    def test_no_apparmor_profile_no_rule(self):
+        (self.fake / "etc/apparmor.d/transmission").unlink()
+        self.assertIn("no AppArmor profile holds", self.install("--torrents"))
+        self.assertEqual(self.there(self.EXTRA["torrents"]), [])
 
     def test_a_failed_initramfs_is_tried_again(self):
         self.sb.env["XM_TEST_INITRAMFS"] = "1"

@@ -9,7 +9,7 @@
 --          IP address    copy it to the clipboard
 --          battery       left: details; right: charge limit 80% / 100%
 --          clock         calendar; scroll for other months
---          USB drive     open, mount or eject (shown only while one is in)
+--          folder        USB drive, memory card, phone: open, mount or eject (shown only while one is in)
 --          volume        left: mute   right: pick the output   scroll: volume up/down
 --          microphone    mute on/off (red while muted)
 --          power         next profile (power-saver / balanced / performance)
@@ -51,7 +51,7 @@ Config
       , Run Com "xm-ip"     ["bar"] "ip"   50
       , Run Com "xm-wifi"   ["bar"] "wifi" 50
       , Run Com "xm-bt"     ["bar"] "bt"   50
-      , Run Com "xm-usb"    ["bar"] "usb"  50   -- empty unless a USB drive is in
+      , Run Com "xm-usb"    ["bar"] "usb"  50   -- empty unless a drive, card or phone is in
       -- Volume, microphone, do not disturb, power profile: not asked for on
       -- a timer; their scripts put them on the root window when they change
       -- (xm-volume, xm-dnd, xm-power; xm-events for changes made elsewhere)

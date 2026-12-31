@@ -5,13 +5,15 @@
 # breaks, and Transmission quits before its window, saying nothing ("Open
 # file" on a torrent in LibreWolf: nothing). Without Vulkan too: the one card
 # the profile leaves it is the NVIDIA one, which that could wake.
+# xm-transmission starts it that way, and brings its window back from the tray;
+# by its full path, as what starts it may not look in ~/.local/bin (Files).
 # Installed to ~/.local/share/applications/.
 [Desktop Entry]
 Name=Transmission
 GenericName=BitTorrent Client
 Comment=Download and share files over BitTorrent
 Keywords=torrents;downloading;uploading;share;sharing;
-Exec=env GDK_DISABLE=gl,vulkan transmission-gtk %U
+Exec=sh -c "exec \\"\\$HOME/.local/bin/xm-transmission\\" \\"\\$@\\"" transmission %U
 Icon=transmission-gtk
 Terminal=false
 TryExec=transmission-gtk
@@ -26,8 +28,8 @@ Actions=Pause;Minimize;
 
 [Desktop Action Pause]
 Name=Start Transmission with All Torrents Paused
-Exec=env GDK_DISABLE=gl,vulkan transmission-gtk --paused
+Exec=sh -c "exec \\"\\$HOME/.local/bin/xm-transmission\\" --paused"
 
 [Desktop Action Minimize]
 Name=Start Transmission Minimized
-Exec=env GDK_DISABLE=gl,vulkan transmission-gtk --minimized
+Exec=sh -c "exec \\"\\$HOME/.local/bin/xm-transmission\\" --minimized"
