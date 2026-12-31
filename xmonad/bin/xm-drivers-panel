@@ -1,13 +1,16 @@
 #!/usr/bin/python3
 """Drivers and firmware: versions, health and recent changes, and what to do
 about them, in a centred see-through window like the theme's. Alt+Ctrl+D
-opens it.
+or a click on the bar's λ opens it.
 
     left / right     versions, health, recent changes; a long list: the wheel, Page Up / Down
     1-7, up / down   pick what to do; the mouse works too
     Enter            do it: a terminal opens and says what it runs, then asks
                      for the password where it needs one
-    Escape           close; so does Alt+Ctrl+D again
+    Escape           close; so does the key or the click again
+
+"Read what changed" (5), or a click on a driver, puts the changelogs in the
+versions' place: up / down move them then, Escape goes back.
 
 xm-drivers has the facts and does the work; this only draws and asks. What
 takes seconds (what Ubuntu recommends) comes in when it is there.
@@ -209,6 +212,17 @@ class Choice:
     def __init__(self):
         self.report, self.failed = {}, False
         self.page, self.action = 0, 0
+        self.reading = False       # the changelogs, in the versions' place
+        self.notes = None          # None: not there yet
+
+    def read(self, on):
+        self.page, self.reading = 0, on
+        self.action = [a for a, _ in ACTIONS].index("changelog")   # opened by a click too: Enter goes back
+
+    def shown(self):
+        """What the list's place holds."""
+        page = PAGES[self.page][0]
+        return "notes" if self.reading and page == "versions" else page
 
     def turn(self, n):
         self.page = max(0, min(self.page + n, len(PAGES) - 1))
@@ -219,6 +233,8 @@ class Choice:
     def about(self, action):
         """What stands beside an action, and whether it has anything to do."""
         r = self.report
+        if action == "changelog":
+            return "back to the versions" if self.shown() == "notes" else "", True
         if action not in ("update", "recommended", "firmware"):
             return "", True
         if not r:
@@ -265,6 +281,7 @@ label   { font-family: "JetBrainsMono Nerd Font"; }
 .desc   { color: #cccccc; font-size: 11pt; }
 .line   { color: #cccccc; font-size: 10pt; }
 .or     { color: #7a6aa8; font-size: 9pt; }
+.name   { color: #8f4e8b; font-size: 10pt; font-weight: bold; }
 .head   { color: #7a6aa8; font-size: 10pt; }   /* as wide as a line: the columns stay under it */
 .ok     { color: #7ee787; }
 .new, .best, .restart, .warn { color: #f2cc60; }
@@ -287,8 +304,9 @@ label   { font-family: "JetBrainsMono Nerd Font"; }
 """
 
 
-def label(text, *classes, chars=0, xalign=0.0):
-    """chars: a fixed width, so nothing moves as its text changes."""
+def label(text, *classes, chars=0, wrap=0, xalign=0.0):
+    """chars: a fixed width, so nothing moves as its text changes; wrap: goes
+    on in the next line after this many."""
     w = Gtk.Label(label=text, xalign=xalign)
     for c in classes:
         w.get_style_context().add_class(c)
@@ -296,6 +314,11 @@ def label(text, *classes, chars=0, xalign=0.0):
         w.set_width_chars(chars)
         w.set_max_width_chars(chars)
         w.set_ellipsize(Pango.EllipsizeMode.END)
+    if wrap:
+        w.set_line_wrap(True)
+        w.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        w.set_width_chars(wrap)
+        w.set_max_width_chars(wrap)
     w.set_valign(Gtk.Align.CENTER)
     return w
 
@@ -343,8 +366,8 @@ class Panel:
         win.set_position(Gtk.WindowPosition.CENTER)
         win.add(self.build())
         self.render()
+        win.connect("key-press-event", self.key)   # before Toggle's: Escape goes back first
         self.toggle = Toggle(win)
-        win.connect("key-press-event", self.key)
         win.show_all()
         self.ask("--quick")
 
@@ -376,6 +399,86 @@ class Panel:
         if report and report["pending"] and _quick:
             self.ask()
 
+    def read(self, about=None):
+        """The changelogs, from this driver's on; asked for the first time."""
+        self.do(self.choice.read, True)
+        if self.choice.notes is not None:
+            self.find(about)
+            return
+        self.wanted = about
+        if self.asked:
+            return
+        self.asked = True
+        self.tell("reading...")
+        try:
+            proc = Gio.Subprocess.new(["xm-drivers", "--json", "changelog"],
+                                      Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error:
+            self.told(None, None)
+            return
+        proc.communicate_utf8_async(None, None, self.told)
+
+    def told(self, proc, result):
+        try:
+            notes = json.loads(proc.communicate_utf8_finish(result)[1])
+            widgets = [self.note(n) for n in notes]
+        except (AttributeError, GLib.Error, ValueError, TypeError, KeyError):
+            self.asked = False      # the next time it is asked for again
+            self.tell("could not read them: xm-drivers changelog in a terminal says why")
+            return
+        if self.toggle.closing:
+            return
+        self.choice.notes = notes
+        self.tell("" if notes else "no changelogs here")
+        self.places = {}
+        for n, lines in zip(notes, widgets):
+            self.places.setdefault(n["name"], lines[0])
+            for w in lines:
+                self.lists["notes"].pack_start(w, False, False, 0)
+        self.lists["notes"].show_all()
+        self.find(self.wanted)
+
+    def tell(self, text):
+        box = self.lists["notes"]
+        for w in box.get_children():
+            box.remove(w)
+        if text:
+            box.pack_start(row(label(text, "or")), False, False, 0)
+            box.show_all()
+
+    def note(self, n):
+        """One driver's changelog: its lines."""
+        stands = {"waits": "a newer one waits", "best": "recommended", "installed": "installed"}[n["state"]]
+        head = row(label(n["name"], "name"), label(n["package"], "head"),
+                   label(stands, "line", {"waits": "new", "best": "best", "installed": "ok"}[n["state"]]))
+        head.set_margin_top(14)
+        lines = [head]
+        for e in n["entries"]:
+            line = row(label(e["version"], "head"), label(e["date"], "or"))
+            line.set_margin_top(4)
+            lines.append(line)
+            for deep, text in e["items"]:
+                point = Gtk.Box(spacing=8)      # a long one goes on under its text, not under its dot
+                for w in (label("\u2013" if deep else "\u2022", "line"), label(text, "line", wrap=94 if deep else 97)):
+                    w.set_valign(Gtk.Align.START)
+                    point.pack_start(w, False, False, 0)
+                point.set_margin_start(44 if deep else 20)
+                lines.append(point)
+        if n["more"] or not n["entries"]:
+            lines.append(row(label(f"and {n['more']} more" if n["more"] else "Ubuntu's server didn't answer", "or")))
+        return lines
+
+    def find(self, about):
+        """Moves the changelogs to this driver's, once they have their places."""
+        place, at = self.places.get(about), self.scrolls["notes"].get_vadjustment()
+
+        def go():
+            if place and place.get_allocated_height() <= 1:   # not laid out yet: the next frame
+                return True
+            at.set_value(max(0, place.get_allocation().y - 14) if place else 0)
+            return False
+        GLib.timeout_add(16, go)
+
     # what it looks like
     def build(self):
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -391,14 +494,16 @@ class Panel:
         outer.pack_start(top, False, False, 4)
 
         tabs = Gtk.Box(spacing=12)
-        self.tabs, self.lists, self.stack = [], {}, Gtk.Stack()
+        self.tabs, self.lists, self.scrolls, self.stack = [], {}, {}, Gtk.Stack()
+        self.places, self.wanted, self.asked = {}, None, False   # the changelogs: where each begins
         room = Gdk.Display.get_default().get_monitor_at_point(*self.pointer()).get_geometry()
         for i, (page, name) in enumerate(PAGES):
             tab = clickable(label(name, "desc"), "page", click=lambda i=i: self.do(self.choice.turn, i - self.choice.page))
             self.tabs.append(tab)
             tabs.pack_start(tab, False, False, 0)
+        for page in (*(p for p, _ in PAGES), "notes"):
             self.lists[page] = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-            scroll = Gtk.ScrolledWindow()
+            scroll = self.scrolls[page] = Gtk.ScrolledWindow()
             scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             scroll.set_size_request(min(WIDTH, room.width - 80), min(LINES, max(120, room.height - 430)))   # on a small screen too
             scroll.add(self.lists[page])
@@ -419,9 +524,11 @@ class Panel:
         for cap, text, click in (("Enter", "do it", self.use), ("Esc", "close", self.leave)):
             line = Gtk.Box(spacing=8)
             line.pack_start(label(cap, "cap"), False, False, 0)
-            line.pack_start(label(text, "desc"), False, False, 0)
+            self.escape = label(text, "desc", chars=5)   # the last one: "close" or "back"
+            line.pack_start(self.escape, False, False, 0)
             foot.pack_start(clickable(line, click=click), False, False, 0)
-        foot.pack_end(label("\u2190 \u2192  versions, health, changes", "or"), False, False, 0)
+        self.hint = label("", "or", chars=48, xalign=1.0)
+        foot.pack_end(self.hint, False, False, 0)
         foot.set_margin_top(10)
         foot.set_margin_start(8)
         foot.set_margin_end(8)
@@ -434,7 +541,8 @@ class Panel:
 
     def fill(self):
         """The three lists, anew."""
-        for box in self.lists.values():
+        for page, _ in PAGES:
+            box = self.lists[page]
             for w in box.get_children():
                 box.remove(w)
         r, group = self.choice.report, None
@@ -442,12 +550,14 @@ class Panel:
         for v in r["versions"]:
             if v["group"] != group:
                 group = v["group"]
-                head = row(label(group, "head", chars=29), label("installed", "head", chars=24), label("newest", "head", chars=23))
+                head = row(label(group, "head", chars=29), label("installed", "head", chars=24), label("newest", "head", chars=23),
+                           *([] if self.lists["versions"].get_children() else [label("a click: what changed", "or")]))
                 head.set_margin_top(8 if self.lists["versions"].get_children() else 0)
                 put("versions", head)
             says = label(v["note"], "or", chars=32) if v["state"] == "info" else label(WORDS[v["state"]], "line", v["state"])
-            put("versions", row(label(v["name"], "line", chars=29), label(v["installed"], "line", chars=24),
-                                label(newest(v), "line", v["state"], chars=23), says))
+            line = row(label(v["name"], "line", chars=29), label(v["installed"], "line", chars=24),
+                       label(newest(v), "line", v["state"], chars=23), says)
+            put("versions", clickable(line, click=lambda about=v["about"]: self.read(about)) if v.get("about") else line)
         for h in r["health"]:
             put("health", row(label(WORDS[h["state"]] or "-", "line", h["state"], chars=8), label(h["value"], "line", chars=88)))
             if h["note"] and h["state"] != "ok":
@@ -462,7 +572,10 @@ class Panel:
 
     def render(self):
         self.summary.set_text(self.choice.summary())
-        self.stack.set_visible_child_name(PAGES[self.choice.page][0])
+        shown = self.choice.shown()
+        self.stack.set_visible_child_name(shown)
+        self.escape.set_text("back" if shown == "notes" else "close")
+        self.hint.set_text("\u2191 \u2193  Page Up / Down  read on" if shown == "notes" else "\u2190 \u2192  versions, health, changes")
         for i, tab in enumerate(self.tabs):
             style(tab, "here", i == self.choice.page)
         for i, (action, _) in enumerate(ACTIONS):
@@ -480,29 +593,44 @@ class Panel:
         action = ACTIONS[self.choice.action][0]
         if self.toggle.closing or not self.choice.about(action)[1]:
             return
+        if action == "changelog":
+            self.back() if self.choice.shown() == "notes" else self.read()
+            return
         # on its own: this window goes meanwhile
         window = [] if action == "save" else ["terminator", "-u", "-x"]
         subprocess.Popen([*window, "xm-drivers", *(["do"] if window else []), action], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, start_new_session=True)
         self.toggle.quit()
 
+    def back(self):
+        self.do(self.choice.read, False)
+
     def leave(self):
-        self.toggle.quit()
+        """Escape, or a click on it: out of the changelogs first."""
+        self.back() if self.choice.shown() == "notes" else self.toggle.quit()
+
+    def scroll(self, pages):
+        at = self.stack.get_visible_child().get_vadjustment()
+        at.set_value(at.get_value() + at.get_page_size() * pages)
 
     def key(self, _w, e):
         if self.toggle.closing or e.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK
                                              | Gdk.ModifierType.MOD4_MASK):
             return False
         name = (Gdk.keyval_name(e.keyval) or "").removeprefix("KP_")
-        if name in ("Return", "Enter"):
+        reading = self.choice.shown() == "notes"
+        if name == "Escape" and reading:
+            self.back()
+        elif name in ("Return", "Enter"):
             self.use()
         elif name.isdigit() and 1 <= int(name) <= len(ACTIONS):
             self.do(self.choice.step, int(name) - 1 - self.choice.action)
+        elif name in ("Up", "Down") and reading:
+            self.scroll(0.12 if name == "Down" else -0.12)
         elif name in ("Up", "Down"):
             self.do(self.choice.step, 1 if name == "Down" else -1)
         elif name in ("Page_Up", "Page_Down", "Prior", "Next"):
-            at = self.stack.get_visible_child().get_vadjustment()
-            at.set_value(at.get_value() + at.get_page_size() * (0.8 if name in ("Page_Down", "Next") else -0.8))
+            self.scroll(0.8 if name in ("Page_Down", "Next") else -0.8)
         elif name in ("Left", "Right"):
             self.do(self.choice.turn, 1 if name == "Right" else -1)
         else:

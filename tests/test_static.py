@@ -676,11 +676,10 @@ class NetPanel(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout, "")
 
-    def test_the_logo_on_the_bar_is_no_button(self):
-        """It opened dmenu; Alt+P does."""
+    def test_a_click_on_the_logo_opens_the_drivers_panel(self):
+        """Not dmenu, as it did: Alt+P opens that."""
         left = re.search(r'template =\n(.*?)%UnsafeXMonadLog%', text("xmonad/xmobar/xmobarrc"), re.S)[1]
-        self.assertIn("<fn=2>", left)
-        self.assertNotIn("<action", left)
+        self.assertRegex(left, r"^ *\" <action=`xm-drivers-panel`><fn=2>.*</fn></action>  $")
 
     def test_a_click_on_the_net_speeds_opens_it(self):
         self.assertIn("<action=`xm-netwatch`>%net%</action>", text("xmonad/xmobar/xmobarrc"))

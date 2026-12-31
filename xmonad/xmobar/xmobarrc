@@ -1,7 +1,8 @@
 -- xmobar: Theme A. See-through black bar, white text, Haskell purple for the λ and focus,
 -- one colour per status icon. Scripts it calls: ~/.local/bin/xm-*.
 --
--- Clicks:  cpu / mem     btop
+-- Clicks:  λ             drivers panel: versions, health, recent changes (again: close)
+--          cpu / mem     btop
 --          net speeds    net panel: programs, connections, DNS lookups (again: close)
 --          Wi-Fi         left: pick a network   right: radio on/off
 --          Bluetooth     left: connect a device right: power on/off
@@ -74,7 +75,7 @@ Config
   , sepChar  = "%"
   , alignSep = "}{"
   , template =
-      " <fn=2><fc=#8f4e8b></fc></fn>  %UnsafeXMonadLog%\
+      " <action=`xm-drivers-panel`><fn=2><fc=#8f4e8b></fc></fn></action>  %UnsafeXMonadLog%\
       \ }{\
       \<action=`terminator -u -r btop -x btop`>%cpu%%temp%</action>  %gpu%<action=`terminator -u -r btop -x btop`>%memory%</action>  <action=`xm-netwatch`>%net%</action>\
       \  <fc=#453a62>|</fc>  \

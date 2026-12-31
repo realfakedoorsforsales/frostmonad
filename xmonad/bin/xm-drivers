@@ -13,6 +13,7 @@
     xm-drivers do COMMAND   one of the above in a window of its own: waits for Enter
     xm-drivers --json [--quick]   for the panel (xm-drivers-panel, Alt+Ctrl+D);
                             --quick leaves out what takes seconds: "pending" says so
+    xm-drivers --json changelog   the changelogs, for the panel
 
 The report needs no root, changes nothing, and lets the NVIDIA card sleep
 (never nvidia-smi; only ubuntu-drivers wakes it: its answer is kept until the
@@ -46,6 +47,7 @@ NEW_DAYS = 7         # an error that began this recently counts as new
 BEFORE = 3           # ...if this many sessions before it went without
 CHANGE_DAYS = 120    # recent changes: this far back
 LISTS_DAYS = 7       # package lists older than this: look again
+PANEL_POINTS = 25    # of a driver's changelog in the panel: the kernel's has thousands
 BOOT_ROOM = 300      # MB: less on /boot and a new kernel may not fit
 
 # Driver packages by what they are for; the first that matches. The package
@@ -365,6 +367,72 @@ def cut_short(sessions):
                    "warn" if recent else "info", f"the last one began {day(t)}, kernel {k}: a freeze, or the power went")]
 
 
+# --- the changelogs ----------------------------------------------------------
+
+STANDS = {"waits": "a newer one waits", "best": "recommended", "installed": "installed"}
+
+
+def entries(log, stop, most):
+    """Debian's changelog as [{version, date, items: [[a point under another?, text]]}], newest
+    first, up to the version `stop`; at most `most` points in all, and how many more there are."""
+    found, more = [], 0
+    for line in log.splitlines():
+        head = re.match(r"\S+ \(([^)]+)\) .*;", line)
+        if head:
+            if head[1] == stop or not stop and len(found) == 3:
+                break
+            found.append({"version": head[1], "date": "", "items": []})
+        elif not found:
+            continue            # apt's own line before it
+        elif line.startswith(" -- "):
+            date = re.search(r"  \w+, +(\d+ \w+ \d+)", line)
+            found[-1]["date"] = date[1].lstrip("0") if date else ""
+        elif point := re.match(r"( *)[*+-] (.*)", line):
+            found[-1]["items"].append([len(point[1]) > 2, point[2].strip()])
+        elif line.strip() and found[-1]["items"] and line.startswith("   "):   # the rest of the point before
+            found[-1]["items"][-1][1] += " " + line.strip()
+    for e in found:
+        kept = e["items"][:max(0, most)]
+        more += len(e["items"]) - len(kept)
+        most -= len(kept)
+        e["items"] = kept
+    return [e for e in found if e["items"]], more
+
+
+def notes(most):
+    """What changed in each driver: [{name, package, state, entries, more}]. The
+    newer one that waits, and the recommended one, from Ubuntu's server; what is
+    installed from its own notes."""
+    packages, ask = Packages(), []
+    for name, *_ in FAMILIES:
+        main = {"Kernel": f"linux-modules-{running()}",    # the kernel itself, not the package that names it
+                "CPU microcode": microcode_package()}.get(name) or packages.stands_for(name)
+        late = [p for p in packages.waiting if family(p) == name]
+        best = [p for p in recommended(packages, True) or {} if p.startswith("nvidia-driver-") and p not in packages.version]
+        if late:
+            p = main if main in late else late[0]
+            ask.append((name, p, "waits", packages.version[p]))
+        elif best and name == "NVIDIA":
+            ask.append((name, best[0], "best", ""))
+        if main and not late:
+            ask.append((name, main, "installed", ""))
+
+    def told(name, package, state, stop):
+        if state != "installed":
+            log = run("apt-get", "changelog", package, timeout=15)
+        else:
+            path = next((p for p in (ROOT / f"usr/share/doc/{package}/{f}.gz" for f in ("changelog.Debian", "changelog")) if p.exists()), None)
+            try:
+                with gzip.open(path, "rt", errors="replace") as f:
+                    log = f.read(400000)       # the kernel's is a megabyte
+            except (OSError, EOFError, TypeError):
+                log = ""
+        found, more = entries(log, stop, most)
+        return {"name": name, "package": package, "state": state, "entries": found, "more": more}
+    with ThreadPoolExecutor(8) as pool:
+        return [n for n in pool.map(lambda a: told(*a), ask) if n["entries"] or n["state"] != "installed"]
+
+
 # --- the hardware ------------------------------------------------------------
 
 def health(name, value, state, note=""):
@@ -372,8 +440,9 @@ def health(name, value, state, note=""):
     return {"id": f"{state} {name}".replace("\n", " "), "value": value[:1].upper() + value[1:], "state": state, "note": note}
 
 
-def version_row(group, name, installed, newest, state, note=""):
-    return {"group": group, "name": name, "installed": installed, "newest": newest, "state": state, "note": note}
+def version_row(group, name, installed, newest, state, note="", about=""):
+    """about: the family whose changelog tells of it (notes)."""
+    return {"group": group, "name": name, "installed": installed, "newest": newest, "state": state, "note": note, "about": about}
 
 
 def cards():
@@ -403,22 +472,24 @@ def bare(kernel):
 def driver_rows(packages, best):
     rows = []
 
-    def add(name, installed, late, note=""):
+    def add(name, about):
         """late: the newest, or None: nothing newer."""
+        installed, late = packages.newer(about)
         if not installed:
             return
         if late:
             installed, late = between(installed, late)
-        rows.append(version_row("Drivers", name, installed if late else short(installed), late or "", "new" if late else "ok", note))
+        rows.append(version_row("Drivers", name, installed if late else short(installed), late or "", "new" if late else "ok",
+                                about=about))
 
     now, have = running(), kernels()
     installed, late = packages.newer("Kernel")
     if late:
-        rows.append(version_row("Drivers", "Kernel", bare(now), re.sub(r"\.\d+$", "", late), "new"))
+        rows.append(version_row("Drivers", "Kernel", bare(now), re.sub(r"\.\d+$", "", late), "new", about="Kernel"))
     elif have and numbers(have[0]) > numbers(now):
-        rows.append(version_row("Drivers", "Kernel", bare(now), bare(have[0]), "restart", "installed; runs after a restart"))
+        rows.append(version_row("Drivers", "Kernel", bare(now), bare(have[0]), "restart", "installed; runs after a restart", "Kernel"))
     else:
-        rows.append(version_row("Drivers", "Kernel", bare(now), "", "ok"))
+        rows.append(version_row("Drivers", "Kernel", bare(now), "", "ok", about="Kernel"))
 
     makes = cards()
     loaded, package = nvidia_loaded(), packages.stands_for("NVIDIA")
@@ -428,16 +499,17 @@ def driver_rows(packages, best):
         shown = f"{short(installed or '') or 'none'}{f' ({kind_of})' if kind_of else ''}"
         other = next((p for p in best or {} if p.startswith("nvidia-driver-") and p != package), None)
         if installed and loaded and loaded != short(installed):   # programs and kernel half don't fit: no 3D, no video
-            rows.append(version_row("Drivers", "NVIDIA", f"{loaded} runs", shown, "restart", "the new one runs after a restart"))
+            rows.append(version_row("Drivers", "NVIDIA", f"{loaded} runs", shown, "restart", "the new one runs after a restart", "NVIDIA"))
         elif late:
-            rows.append(version_row("Drivers", "NVIDIA", shown, between(installed, late)[1], "new"))
+            rows.append(version_row("Drivers", "NVIDIA", shown, between(installed, late)[1], "new", about="NVIDIA"))
         elif other:
-            rows.append(version_row("Drivers", "NVIDIA", shown, f"{short(best[other])} ({other.removeprefix('nvidia-driver-')})", "best"))
+            rows.append(version_row("Drivers", "NVIDIA", shown, f"{short(best[other])} ({other.removeprefix('nvidia-driver-')})", "best",
+                                    about="NVIDIA"))
         else:
-            rows.append(version_row("Drivers", "NVIDIA", shown, "", "ok" if package else "info"))
-    add("AMD graphics (Mesa)" if "0x1002" in makes else "Graphics (Mesa)", *packages.newer("Mesa"))
+            rows.append(version_row("Drivers", "NVIDIA", shown, "", "ok" if package else "info", about="NVIDIA"))
+    add("AMD graphics (Mesa)" if "0x1002" in makes else "Graphics (Mesa)", "Mesa")
     for name in ("X server", "Sound", "Bluetooth", "Touchpad"):
-        add({"Sound": "Sound (PipeWire)", "Bluetooth": "Bluetooth (BlueZ)"}.get(name, name), *packages.newer(name))
+        add({"Sound": "Sound (PipeWire)", "Bluetooth": "Bluetooth (BlueZ)"}.get(name, name), name)
     for package in best or {}:
         if package not in packages.version and not re.match(r"nvidia-|linux-", package):   # Broadcom's Wi-Fi
             rows.append(version_row("Drivers", package, "none", short(best[package]), "best"))
@@ -460,15 +532,18 @@ def wifi_firmware():
     return found
 
 
+def microcode_package():
+    return f"{'amd64' if 'AuthenticAMD' in read(ROOT / 'proc/cpuinfo') else 'intel'}-microcode"
+
+
 def microcode(packages):
     m = re.search(r"(?m)^microcode\s*: (\S+)", read(ROOT / "proc/cpuinfo"))
     if not m:
         return []
-    make = "amd64" if "AuthenticAMD" in read(ROOT / "proc/cpuinfo") else "intel"
-    package = f"{make}-microcode"
+    package = microcode_package()
     late = packages.candidate[package] if package in packages.waiting else ""
     return [version_row("Firmware", "CPU microcode", m[1], short(late), "new" if late else "ok" if package in packages.version else "info",
-                        "" if package in packages.version else f"{package} isn't installed")]
+                        "" if package in packages.version else f"{package} isn't installed", "CPU microcode")]
 
 
 def firmware_rows(packages, devices, updates):
@@ -487,7 +562,7 @@ def firmware_rows(packages, devices, updates):
     installed, late = packages.newer("Firmware files")
     if installed:
         old, new = between(installed, late) if late else (short(installed), "")
-        rows.append(version_row("Firmware", "Firmware files", old, new, "new" if late else "ok"))
+        rows.append(version_row("Firmware", "Firmware files", old, new, "new" if late else "ok", about="Firmware files"))
     for path in SYS.glob("bus/pci/devices/*/vbios_version"):
         rows.append(version_row("Firmware", "AMD graphics BIOS", read(path), "", "info"))
     for path in ROOT.glob("proc/driver/nvidia/gpus/*/information"):
@@ -724,24 +799,14 @@ def install_recommended():
 
 
 def changelog():
-    """What waits from Ubuntu's server, what is installed from its own notes."""
-    packages, parts = Packages(), []
-    names = {}
-    for p in packages.waiting:
-        names.setdefault(family(p), p)
-    for p in names.values():
-        parts.append(f"=== {p}: {packages.version[p]} -> {packages.candidate[p]} (waits)\n\n"
-                     + (run("apt-get", "changelog", p) or "no changelog to be had\n")[:6000])
-    for name, *_ in FAMILIES:
-        p = f"linux-modules-{running()}" if name == "Kernel" else packages.stands_for(name)   # the kernel itself, not the package that names it
-        if p and name not in names:
-            for path in glob.glob(str(ROOT / f"usr/share/doc/{p}/changelog.Debian.gz")):
-                try:
-                    with gzip.open(path, "rt", errors="replace") as f:
-                        parts.append(f"=== {p}: {packages.version.get(p, '')} (installed)\n\n" + "".join(f.readlines()[:80]))
-                except (OSError, EOFError):
-                    pass
-    return page("\n\n".join(parts) or "No changelogs.")
+    """The panel has them too: as much of them as it shows, a page here."""
+    out = []
+    for n in notes(200):
+        out.append(f"=== {n['name']}: {n['package']}, {STANDS[n['state']]}\n")
+        for e in n["entries"]:
+            out += [f"{e['version']}  {e['date']}".rstrip(), *(("    " if deep else "  * ") + ("- " if deep else "") + t for deep, t in e["items"]), ""]
+        out += [f"... and {n['more']} more\n"] if n["more"] else []
+    return page("\n".join(out) or "No changelogs.")
 
 
 def page(what):
@@ -794,6 +859,9 @@ def main(args):
         return 0
     if args[0] == "--json" and args[1:] in ([], ["--quick"]):
         print(json.dumps(report(quick=len(args) > 1)))
+        return 0
+    if args == ["--json", "changelog"]:
+        print(json.dumps(notes(PANEL_POINTS)))
         return 0
     if args[0] == "do" and len(args) == 2 and args[1] in COMMANDS:
         try:

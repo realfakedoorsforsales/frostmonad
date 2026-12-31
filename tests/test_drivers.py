@@ -1,10 +1,13 @@
 """xm-drivers, the drivers' and firmware's report, on a fake system (dpkg, apt,
 fwupd, the journal and the rest stubbed, a fake / and /sys), and its panel
 (Alt+Ctrl+D), the real one, on a report that never changes."""
+import gzip
 import json
 import os
 import time
 import unittest
+
+from PIL import ImageGrab
 
 from test_hardware import Case
 from xmtest import LOG_STUB, Xvfb, wait_for
@@ -166,6 +169,38 @@ class Versions(System):
         self.assertEqual(self.row(r, "NVIDIA"), ("595.91.07 runs", "595.112.13 (595-open)", "restart"))
         self.assertEqual(self.row(r, "Kernel"), ("7.0.0-48", "7.0.0-56", "restart"))
 
+    def test_the_changelogs(self):
+        """The newer one's from Ubuntu's server, down to the version you have; the
+        recommended one's too; the rest from the packages' own notes."""
+        def log(name, *versions):
+            return "\n".join(f"{name} ({v}) resolute; urgency=medium\n\n  * Fix in {v} that goes\n    on here\n    - under it\n\n"
+                             f" -- A <a@b>  Mon, 07 Dec 2026 14:22:29 +0100\n" for v in versions)
+        for package, versions in (("bluez", ["5.85-4ubuntu0.4"]), (f"linux-modules-{NEW}", [f"7.0.0-{n}" for n in (56, 48, 44, 43)])):
+            path = self.put(f"usr/share/doc/{package}/changelog.Debian.gz")
+            path.write_bytes(gzip.compress(log(package, *versions).encode()))
+        self.newer, self.best = {"bluez": "5.85-4ubuntu0.6"}, BEST
+        self.report()
+        served = self.sb.root / "served"
+        served.write_text("Get:1 https://changelogs\n" + log("x", "5.85-4ubuntu0.6", "5.85-4ubuntu0.5", "5.85-4ubuntu0.4", "5.85-4ubuntu0.3"))
+        self.sb.stub("apt-get", LOG_STUB + f"cat {served}\n")
+        r = self.sb.run("xm-drivers", "--json", "changelog")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        notes = {(n["name"], n["state"]): n for n in json.loads(r.stdout)}
+        self.assertEqual(set(notes), {("Bluetooth", "waits"), ("NVIDIA", "best"), ("Kernel", "installed")})
+        waits = notes["Bluetooth", "waits"]
+        self.assertEqual([e["version"] for e in waits["entries"]], ["5.85-4ubuntu0.6", "5.85-4ubuntu0.5"])
+        self.assertEqual(waits["entries"][0], {"version": "5.85-4ubuntu0.6", "date": "7 Dec 2026", "items": [
+            [False, "Fix in 5.85-4ubuntu0.6 that goes on here"], [True, "under it"]]})
+        self.assertEqual(len(notes["Kernel", "installed"]["entries"]), 3, "all of its past")
+        self.assertIn("5.85-4ubuntu0.6", self.sb.run("xm-drivers", "changelog").stdout)
+
+    def test_a_long_changelog_is_cut(self):
+        path = self.put(f"usr/share/doc/linux-modules-{NEW}/changelog.Debian.gz")
+        path.write_bytes(gzip.compress(("linux (7) x; urgency=medium\n\n" + "  * a fix\n" * 600).encode()))
+        self.make()
+        (n,) = json.loads(self.sb.run("xm-drivers", "--json", "changelog").stdout)
+        self.assertEqual((len(n["entries"][0]["items"]), n["more"]), (25, 575))
+
     def test_firmware(self):
         self.firmware = [{"Name": "TPM", "DeviceId": "t", "Releases": [{"Version": "3.60"}]}]
         r = self.report()
@@ -271,10 +306,15 @@ class Problems(System):
 
 REPORT = {
     "made": 0, "machine": "Test", "pending": False, "waiting": ["bluez"], "recommended": [], "firmware": [],
-    "versions": [{"group": "Drivers", "name": "Kernel", "installed": "7", "newest": "", "state": "ok", "note": ""}],
+    "versions": [{"group": "Drivers", "name": "Kernel", "installed": "7", "newest": "", "state": "ok", "note": "", "about": "Kernel"}],
     "health": [{"id": "x", "value": "Fine & <well>", "state": "ok", "note": ""}],
     "changes": [{"when": 0, "name": "Mesa", "old": "1", "new": "2"}],
 }
+
+
+NOTES = [{"name": name, "package": f"linux-{name}", "state": state, "more": 3,
+          "entries": [{"version": "7.0", "date": "7 Dec 2026", "items": [[False, "Fix <this> & " + "that " * 60], [True, "so"]]}]}
+         for name, state in (("NVIDIA", "best"), ("Mesa", "waits"), ("Kernel", "installed"))]
 
 
 class Panel(Case):
@@ -287,9 +327,13 @@ class Panel(Case):
         self.addCleanup(self.x.stop)
         self.answer(json.dumps(REPORT))
 
-    def answer(self, text):
+    def answer(self, text, notes=json.dumps(NOTES)):
         (self.sb.root / "report").write_text(text)
-        self.sb.stub("xm-drivers", LOG_STUB + f'[ "$1" != --json ] || cat {self.sb.root / "report"}\n')
+        (self.sb.root / "notes").write_text(notes)
+        self.sb.stub("xm-drivers", LOG_STUB + f"""case "$*" in
+  "--json changelog") cat {self.sb.root / "notes"} ;;
+  --json*) cat {self.sb.root / "report"} ;;
+esac\n""")
 
     def open(self):
         self.sb.clear_calls()
@@ -316,7 +360,7 @@ class Panel(Case):
         for keys, ran in ((("Return",), ["terminator -u -x xm-drivers do look"]),
                           (("2", "Return"), ["terminator -u -x xm-drivers do update"]),
                           (("Right", "Down", "Right", "Return"), ["terminator -u -x xm-drivers do update"]),
-                          (("6", "Up", "Return"), ["terminator -u -x xm-drivers do changelog"]),
+                          (("7", "Up", "Return"), ["terminator -u -x xm-drivers do log"]),
                           (("7", "Return"), ["xm-drivers save"]), (("2", "Escape"), [])):
             with self.subTest(keys=keys):
                 self.assertEqual(self.after(*keys), ran)
@@ -332,6 +376,47 @@ class Panel(Case):
         self.proc.wait(3)
         time.sleep(0.2)
         self.assertEqual([c for c in self.sb.calls() if "--json" not in c], ["xm-drivers save"])
+
+    def press(self, *keys):
+        for k in keys:
+            self.x._run("xdotool", "key", k)
+            time.sleep(0.4)
+
+    def picture(self, w):
+        g = self.x.info(w)
+        return ImageGrab.grab((g["x"], g["y"], g["x"] + g["width"], g["y"] + g["height"]), xdisplay=self.x.display).tobytes()
+
+    def test_the_changelogs_are_read_in_the_panel(self):
+        """No terminal; Escape goes back to the versions, then closes it."""
+        for notes in (json.dumps(NOTES), "[]", "oops"):
+            with self.subTest(notes=notes[:5]):
+                self.answer(json.dumps(REPORT), notes)
+                w = self.open()
+                size = self.x.info(w)
+                self.press("5")
+                versions = self.picture(w)
+                self.press("Return")
+                self.assertEqual(self.sb.calls()[-1], "xm-drivers --json changelog")
+                self.assertNotEqual(self.picture(w), versions, "nothing to read")
+                self.press("Down", "Page_Down", "Escape")
+                self.assertIsNone(self.proc.poll(), "Escape closed it")
+                self.assertEqual(self.picture(w), versions, "not back at the versions")
+                self.assertEqual(self.x.info(w), size, "it changed its size")
+                self.press("Escape")
+                self.proc.wait(3)
+                self.assertFalse([c for c in self.sb.calls() if c.startswith("terminator")])
+
+    def test_a_click_on_a_driver_opens_its_changelog(self):
+        w = self.open()
+        g = self.x.info(w)
+        self.x._run("xdotool", "mousemove", str(g["x"] + 60), str(g["y"] + 122), "click", "1")
+        time.sleep(0.6)
+        self.assertEqual(self.sb.calls()[-1], "xm-drivers --json changelog")
+        self.press("Return")          # back, not the action picked before
+        self.assertIsNone(self.proc.poll())
+        self.press("Escape")
+        self.proc.wait(3)
+        self.assertFalse([c for c in self.sb.calls() if c.startswith("terminator")])
 
     def test_what_takes_seconds_is_asked_for_after(self):
         self.answer(json.dumps({**REPORT, "pending": True}))

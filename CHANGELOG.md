@@ -6,6 +6,13 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.23.0 — 2026-12-31
+
+- A click on the bar's λ opens the drivers' panel, and closes it: since 1.22.0 it did nothing.
+- The drivers' changelogs are read in the panel, not in a terminal: 5 and Enter, or a click on a
+  driver in Versions. The newer or recommended version's first, from Ubuntu's server, then what
+  the installed ones brought; Escape goes back to the versions.
+
 ## 1.22.0 — 2026-12-31
 
 - **Alt+Ctrl+D**: a panel for drivers and firmware, in the theme panel's look. Every version you

@@ -11,10 +11,12 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   Never mix Mod+Shift into the program scheme.
 - Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
   Alt+Space = window layout. Alt+/ = help window, Alt+Ctrl+/ = net panel, Alt+Ctrl+Z = night
-  light panel, Alt+Ctrl+T = theme panel, Alt+Ctrl+D = drivers panel (all toggle; Claude takes Ctrl+Shift+/).
+  light panel, Alt+Ctrl+T = theme panel, Alt+Ctrl+D = drivers panel
+  (all toggle; Claude takes Ctrl+Shift+/).
   Volume, brightness and keyboard light are on the Fn keys.
 - Removed on purpose, don't bring back: Alt+1..9, Alt+Shift+1..9, Alt+J/K/M,
-  Alt+Shift+J/K, Alt+X, Alt+F1 / Alt+Shift+/ (terminal cheat sheet), a click on the bar's λ.
+  Alt+Shift+J/K, Alt+X, Alt+F1 / Alt+Shift+/ (terminal cheat sheet), dmenu on the
+  bar's λ (a click there opens the drivers panel).
 - New or changed binding: check it collides with nothing, give it a short
   description in xmonad.hs (a pair of keys next to each other with the same
   description shares one line: "Previous / next wallpaper"; a key name the help

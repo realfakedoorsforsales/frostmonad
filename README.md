@@ -196,14 +196,16 @@ DNS lookups as they happen, and the ports open to the outside.
   pop-ups, our windows and newly opened terminals (xmonad restarts, ~3 s, your windows stay),
   Escape leaves it. It is kept as `THEME` in `config/settings`, where you can also write four
   colours by hand.
-- **Alt+Ctrl+D** opens the drivers' panel: every driver and firmware with the version you have
-  and the newest (or the one Ubuntu recommends), what goes wrong (kernel errors that are new,
-  and what had been updated just before; crashes, a failing disk, sessions cut short, a next
-  kernel without its NVIDIA driver, a full `/boot`) and what was updated when. ←/→ turns the
-  page; 1-7 or ↑/↓ and Enter do something about it: look for newer versions, install them, the
-  recommended driver or firmware, read what changed, the kernel's warnings, save the report.
-  Each runs in a terminal that shows its commands; nothing is installed without your password.
-  A minute after login a pop-up says if there is a problem that wasn't there before.
+- **Alt+Ctrl+D**, or a click on the bar's λ, opens the drivers' panel: every driver and firmware
+  with the version you have and the newest (or the one Ubuntu recommends), what goes wrong
+  (kernel errors that are new, and what had been updated just before; crashes, a failing disk,
+  sessions cut short, a next kernel without its NVIDIA driver, a full `/boot`) and what was
+  updated when. ←/→ turns the page; 1-7 or ↑/↓ and Enter do something about it: look for newer
+  versions, install them, the recommended driver or firmware, the kernel's warnings (a terminal
+  opens and shows its commands; nothing is installed without your password), or save the report.
+  "Read what changed", or a click on a driver, shows the changelogs in the panel itself, the
+  newer or recommended version's too; Escape goes back. A minute after login a pop-up says if
+  there is a problem that wasn't there before.
 - **Alt+Shift+A** keeps the screen awake: no dimming or locking until you press it again
   or the session ends (Alt+L still locks).
 - **Alt+L** locks the screen. When xss-lock is running it asks logind to lock and
@@ -257,7 +259,7 @@ python3 tests/shoot_help.py
 
 ## Bar
 
-**Left:** λ, workspaces (click to switch; a dot under the number for each window
+**Left:** λ (opens the drivers' panel), workspaces (click to switch; a dot under the number for each window
 there, a line from 7 on), layout, focused program.
 **Right**, in order:
 
@@ -425,7 +427,7 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-gpu` | AMD load, NVIDIA state; never opens the NVIDIA card (polling `nvidia-smi` kept it awake all session) |
 | `xm-nightlight`, `xm-nightlight-panel` | gammastep: 2700 K from sunset to sunrise (where `LOCATION` in `config/settings` says) until a profile is kept in the panel (Alt+Ctrl+Z; same look and toggle as the help window); the profile and on/off survive logins (`~/.local/state/xm-nightlight*`) |
 | `xm-theme`, `xm-theme-panel` | the colours: `xm-theme set blue` or the panel (Alt+Ctrl+T) paints the installed files from the unpainted copies in `~/.local/share/xm-theme`, builds and restarts xmonad, and keeps `THEME` in `config/settings`; `install.sh` paints with it too |
-| `xm-drivers`, `xm-drivers-panel` | drivers and firmware (Alt+Ctrl+D; same look and toggle as the theme's panel): `xm-drivers` prints the report, the panel shows it and starts its commands in a terminal. No root, no `nvidia-smi`: versions from dpkg, apt, fwupd, `/sys` and `/proc`; problems from a month of kernel log, `/var/crash`, systemd and udisks. What `ubuntu-drivers` recommends takes ~5 s and wakes the NVIDIA card, so it is kept in `~/.cache/xm-drivers.json` until the packages change. `xm-drivers check` runs a minute after login; what it told of is in `~/.local/state/xm-drivers` |
+| `xm-drivers`, `xm-drivers-panel` | drivers and firmware (Alt+Ctrl+D or a click on the λ; same look and toggle as the theme's panel): `xm-drivers` prints the report, the panel shows it and starts its commands in a terminal. No root, no `nvidia-smi`: versions from dpkg, apt, fwupd, `/sys` and `/proc`; problems from a month of kernel log, `/var/crash`, systemd and udisks. What `ubuntu-drivers` recommends takes ~5 s and wakes the NVIDIA card, so it is kept in `~/.cache/xm-drivers.json` until the packages change. `xm-drivers check` runs a minute after login; what it told of is in `~/.local/state/xm-drivers` |
 | `xm-charge` | battery charge limit 80% / 100%; restored at login |
 | `xm-temp` | CPU temperature (yellow from 70 °C, red from 85 °C) |
 | `xm-display` | monitor layouts via xrandr, profiles via autorandr; `xm-display plugged` (run by `xm-xwatch` when X reports a monitor): extends to a new one, back to the laptop's screen without it; nothing when the same ones are there |
@@ -475,7 +477,7 @@ replaced by a stub that only records what would have run.
 | `test_overview.py` | the overview (the real one): a tap of Super opens the windows' view, two quick ones the workspaces and nothing else first (not two slow ones, nor with a key between), Super+letter or Super held long doesn't, also with Num Lock on; the windows starting from their places and ending there to the pixel, all by one scale in the order they stood, never over the bar (the blur goes on round it), live, those hidden behind a full one too, the mouse not taking the focus from the picked one; sliding on to another workspace's windows and back, quickly too, over an empty one, from an empty one (also on a second monitor), a window taken along; the bar there on every workspace without a blink, also over a fullscreen window, and clicks on it its own; every workspace pictured as it last looked, hidden ones too; two in the middle, one see-through at each side; arrows, the wheel, Enter, clicks, Escape and Super; the mouse beside it not taking the arrow keys away; the keys still working after a screenshot of it; no pictures without the watcher |
 | `test_glass.py` | the help window, net panel, night light, theme, drivers and workspaces, the real ones through a real picom: each appears once and disappears once (no puff after its fade, no frame of it coming back), closed by Escape, Enter or its own key; the net panel also as its first numbers come |
 | `test_sign.py` | the Haskell logo with its GHCi prompt: as wide as the prompt at every size, nothing drawn outside its area, no jump as it loops, lit in turn or drawn, programs' names; through a real picom, over a slow start only, or every program with the experiment on (a dialog only if slow), one each, in the window's middle, finishing its stroke once the frost goes, gone at once with the window or its workspace, under dialogs and pop-ups, clicks passing through, none on a small window or without picom; programs that look loaded before they are: learned from their first start, held till their window shows something or 8 s, a terminal (empty, and stays so) not, nor a browser's private window (the real LibreWolf's too) |
-| `test_drivers.py` | `xm-drivers` on a fake system (apt, fwupd, the kernel's log and the rest stubbed): newer and recommended versions, updates Ubuntu hands out in stages left alone, a driver that waits for a restart, a next kernel without its NVIDIA driver or boot image, new kernel errors told from the usual ones, a session cut short, what each command hands to `sudo`, the pop-up at login only for what is new, never `nvidia-smi`; its panel, the real one: keys, mouse, no answer |
+| `test_drivers.py` | `xm-drivers` on a fake system (apt, fwupd, the kernel's log and the rest stubbed): newer and recommended versions, updates Ubuntu hands out in stages left alone, a driver that waits for a restart, a next kernel without its NVIDIA driver or boot image, new kernel errors told from the usual ones, a session cut short, what each command hands to `sudo`, the pop-up at login only for what is new, never `nvidia-smi`; the changelogs (down to the version you have, a long one cut); its panel, the real one: keys, mouse, reading the changelogs in it, no answer |
 | `test_wireless.py` | the Wi-Fi and Bluetooth menus (saved, new, open and locked networks, a ":" in a name, failures saying so), the headset's battery warnings, the Wi-Fi password agent on a private D-Bus (asks, cancelled, taken back, enterprise logins refused, NetworkManager restarting) |
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, a pop-up for a change (none at login), a deleted wallpaper at login falling back to the first, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image (the screen blurred, the wallpaper without one), the login screen's image (made only for a new wallpaper, readable by GDM, after changes and at login) |
 | `test_splash.py` | a process name cut mid-character not stopping the welcome screen's checks, the welcome screen covering the screen, override-redirect, gone after 15 s at most, what it waits for (only what is set up: wallpaper, night light; only programs on its own display); the logo drawn outline first, then filled, with no jump at either end (not on the root picture at login, the prompt typed with it; undrawn, the prompt staying, before log out, reboot or shut down runs); every window closed with its puff before the goodbye screen, slow, stuck and tray programs waited for or told to quit before the power off, nothing closed when it would be refused, xmonad's place-holder left alone; two goodbye screens at once both getting to their action; the goodbye screen reading the screen first, then running the action, staying, a failed action leaving with one pop-up, the screenshot removed; log out closing only this session's programs, then xmonad exiting; its picture staying on the root as the window goes; a window shown later covered at once; the session menu going through it for log out, reboot, shut down only |
