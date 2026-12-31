@@ -11,6 +11,9 @@ recorded in `.claude/reviews/`: the next review starts from there.
 - One tap of Super on an empty workspace opens the windows' view there too, with no windows in
   it, as when you come to that workspace with the view open. It opened all the workspaces: that
   takes two taps everywhere now.
+- Transmission opens again, also from a torrent or magnet link: it quit before its window, as
+  its AppArmor profile refuses it the graphics card. Its launcher now starts it without the
+  card. Started by its name (Alt+P, a terminal) it still quits.
 
 ## 1.19.2 — 2026-12-27
 
