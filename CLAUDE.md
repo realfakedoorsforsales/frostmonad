@@ -11,10 +11,10 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   Never mix Mod+Shift into the program scheme.
 - Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
   Alt+Space = window layout. Alt+/ = help window, Alt+Ctrl+/ = net panel, Alt+Ctrl+Z = night
-  light panel, Alt+Ctrl+T = theme panel (all toggle; Claude takes Ctrl+Shift+/).
+  light panel, Alt+Ctrl+T = theme panel, Alt+Ctrl+D = drivers panel (all toggle; Claude takes Ctrl+Shift+/).
   Volume, brightness and keyboard light are on the Fn keys.
 - Removed on purpose, don't bring back: Alt+1..9, Alt+Shift+1..9, Alt+J/K/M,
-  Alt+Shift+J/K, Alt+X, Alt+F1 / Alt+Shift+/ (terminal cheat sheet).
+  Alt+Shift+J/K, Alt+X, Alt+F1 / Alt+Shift+/ (terminal cheat sheet), a click on the bar's λ.
 - New or changed binding: check it collides with nothing, give it a short
   description in xmonad.hs (a pair of keys next to each other with the same
   description shares one line: "Previous / next wallpaper"; a key name the help
@@ -29,7 +29,7 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   opens, a frost puff where it closed (xm-loading; the bar and tray, nearly
   black, open through such a puff too: frosted they were grey); the space it frees is
   taken only once its puff is gone (closingSlot in xmonad.hs). Super's windows shrink from their places and grow back. Only glass windows (help,
-  net panel, night light, theme, workspaces) and the welcome/goodbye screens (xm-splash: a blur over the whole
+  net panel, night light, theme, drivers, workspaces) and the welcome/goodbye screens (xm-splash: a blur over the whole
   screen, like the lock) fade in and out instead. Hidden is not closed: a workspace
   switch or fullscreen video hiding something shows no effect either way
   (only Alt+Tab does: the window grows over the video and shrinks away).

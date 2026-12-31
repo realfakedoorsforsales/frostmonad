@@ -1,0 +1,819 @@
+#!/usr/bin/python3
+"""Drivers and firmware: what is installed, what is newer, what goes wrong.
+
+    xm-drivers              the report: versions, health, recent changes
+    xm-drivers look         ask for newer versions (apt, fwupd; sudo)
+    xm-drivers update       install the newer driver packages that wait (sudo)
+    xm-drivers recommended  install the driver Ubuntu recommends for this machine (sudo)
+    xm-drivers firmware     firmware updates (fwupd)
+    xm-drivers changelog    what changed in the drivers, in less
+    xm-drivers log          this session's kernel warnings, in less
+    xm-drivers save         the report into a file, with a pop-up
+    xm-drivers check        a pop-up, only for problems not seen before (at login)
+    xm-drivers do COMMAND   one of the above in a window of its own: waits for Enter
+    xm-drivers --json [--quick]   for the panel (xm-drivers-panel, Alt+Ctrl+D);
+                            --quick leaves out what takes seconds: "pending" says so
+
+The report needs no root, changes nothing, and lets the NVIDIA card sleep
+(never nvidia-smi; only ubuntu-drivers wakes it: its answer is kept until the
+packages change). What isn't there (no fwupd, no battery) is left out.
+"""
+import array
+import fcntl
+import glob
+import gzip
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(os.environ.get("XM_ROOT") or "/")      # the tests' fake /
+SYS = Path(os.environ.get("XM_SYS") or "/sys")     # and /sys
+HOME = Path.home()
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "xm-drivers.json"          # ubuntu-drivers' answer
+SEEN = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "xm-drivers"           # problems told of
+
+DAY = 86400
+LOG_DAYS = 30        # kernel errors: this far back is "before"
+NEW_DAYS = 7         # an error that began this recently counts as new
+BEFORE = 3           # ...if this many sessions before it went without
+CHANGE_DAYS = 120    # recent changes: this far back
+LISTS_DAYS = 7       # package lists older than this: look again
+BOOT_ROOM = 300      # MB: less on /boot and a new kernel may not fit
+
+# Driver packages by what they are for; the first that matches. The package
+# whose version stands for each: the first one that is installed.
+FAMILIES = [
+    ("NVIDIA", r"nvidia-(?!prime|settings)|libnvidia-(?!egl)|linux-(modules|objects|signatures)-nvidia-|xserver-xorg-video-nvidia",
+     r"nvidia-driver-\d.*"),
+    ("Kernel", r"linux-(generic|lowlatency|oem|image|modules|headers)", r"linux-(generic|lowlatency|oem).*|linux-image-[a-z].*"),
+    ("Firmware files", r"linux-firmware|firmware-sof-signed|wireless-regdb", r"linux-firmware"),
+    ("CPU microcode", r"(amd64|intel)-microcode", None),   # the CPU's own: microcode()
+    ("Mesa", r"mesa-(?!utils)|libgl1-mesa|libglx-mesa|libegl-mesa|libgbm1|libdrm", r"libgl1-mesa-dri|mesa-vulkan-drivers"),
+    ("X server", r"xserver-xorg", r"xserver-xorg-core"),
+    ("Bluetooth", r"bluez|libbluetooth", r"bluez"),
+    ("Sound", r"pipewire|libpipewire|libspa-|wireplumber|libwireplumber|alsa-ucm", r"pipewire-bin|pipewire"),
+    ("Touchpad", r"libinput", r"libinput10|libinput-bin"),
+    ("fwupd", r"fwupd|libfwupd", r"fwupd"),
+]
+
+# Kernel messages that mean trouble however often they were there before.
+SERIOUS = [
+    (r"NVRM: Xid", "bad", "the NVIDIA card reported an error (Xid)"),
+    (r"GPU reset|ring \S+ timeout|GPU HANG", "bad", "the graphics card hung"),
+    (r"\[Hardware Error\]|Machine check events logged", "bad", "a hardware error"),
+    (r"I/O error|nvme\S* .*(timeout|resetting controller)", "bad", "a disk error"),
+    (r"critical temperature", "bad", "too hot"),
+    (r"BUG:|Oops|general protection fault", "bad", "a fault in the kernel or a driver"),
+    (r"Microcode SW error", "warn", "the Wi-Fi card's firmware crashed"),
+    (r"Out of memory: Killed|Memory cgroup out of memory", "info", "out of memory, a program was ended"),
+]
+
+
+def run(*cmd, timeout=30):
+    """What it prints; nothing where it fails or isn't installed."""
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
+                              env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout.decode(errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def ask_json(*cmd):
+    try:
+        return json.loads(run(*cmd))
+    except ValueError:
+        return {}
+
+
+def read(path):
+    try:
+        return Path(path).read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def mtime(path):
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0
+
+
+def running():
+    """The kernel this session has."""
+    return read(ROOT / "proc/sys/kernel/osrelease")
+
+
+def day(t):
+    return datetime.fromtimestamp(t).strftime("%-d %b")
+
+
+def numbers(version):
+    """For sorting kernels: 7.0.0-9 before 7.0.0-56."""
+    return [int(n) for n in re.findall(r"\d+", version)]
+
+
+def short(version):
+    """1:26.2.4-1ubuntu1~26.04.1 -> 26.2.4"""
+    return re.split(r"[-+~]|\.git", re.sub(r"^\d+:", "", version))[0]
+
+
+def between(old, new):
+    """The two versions, short where that shows the difference."""
+    return (short(old), short(new)) if short(old) != short(new) else (old, new)
+
+
+# --- packages ----------------------------------------------------------------
+
+def family(package):
+    return next((name for name, pattern, _ in FAMILIES if re.match(pattern, package)), None)
+
+
+class Packages:
+    """The driver packages: installed and newest versions, and what waits."""
+
+    def __init__(self):
+        self.version, self.unfinished = {}, []
+        for line in run("dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${Version}\n").splitlines():
+            status, name, version = (line.split("\t") + ["", ""])[:3]
+            if status[1:2] in ("i", "t", "W"):    # installed, or only a trigger still to run
+                if family(name):
+                    self.version[name] = version
+            elif status[1:2] in ("U", "F", "H"):   # unpacked, half configured, half installed
+                self.unfinished.append(name)
+        self.candidate, self.staged = policy(*self.version)
+        self.waiting = sorted(p for p, v in self.version.items()
+                              if p not in self.staged and self.candidate.get(p, v) != v)
+
+    def stands_for(self, name):
+        """The installed package whose version is the family's."""
+        pattern = next(p for n, _, p in FAMILIES if n == name)
+        found = [p for p in self.version if pattern and re.fullmatch(pattern, p)]
+        return max(found, key=lambda p: numbers(self.version[p]), default=None)
+
+    def newer(self, name):
+        """(installed, newest) of the family, the newest None if nothing waits."""
+        main = self.stands_for(name)
+        late = [p for p in self.waiting if family(p) == name]
+        if main in late or not late:
+            return self.version.get(main), self.candidate[main] if main in late else None
+        return self.version[late[0]], self.candidate[late[0]]
+
+
+def policy(*packages):
+    """apt's newest version of each, and those Ubuntu hands out in stages."""
+    newest, staged, name = {}, set(), None
+    if not packages:
+        return newest, staged
+    for line in run("apt-cache", "policy", *packages).splitlines():
+        if not line.startswith(" "):
+            name = line.rstrip(":").split(":")[0]
+        elif line.startswith("  Candidate: "):
+            newest[name] = line.split()[1]
+        elif "(phased" in line and line.split()[0] == newest.get(name):
+            staged.add(name)
+    return newest, staged
+
+
+def lists_time():
+    """When apt last looked for newer versions."""
+    lists = ROOT / "var/lib/apt/lists"
+    return max(mtime(lists), mtime(lists / "partial"))
+
+
+def recommended(packages, quick):
+    """The driver packages Ubuntu recommends for this machine: {name: newest},
+    or None: not known yet. ubuntu-drivers takes ~5 s and wakes the NVIDIA card."""
+    key = [lists_time(), packages.stands_for("NVIDIA"), running()]
+    try:
+        kept = json.loads(CACHE.read_text())
+        if kept["key"] == key:
+            return kept["packages"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if quick:
+        return None
+    names = re.findall(r"(?m)(?:^|(?<=[\s,(]))[a-z0-9][a-z0-9.+]*-[a-z0-9.+-]+", run("ubuntu-drivers", "list", "--recommended", timeout=60))
+    known = policy(*names)[0]   # a word that is no package has no version
+    newest = {p: known[p] for p in names if known.get(p, "(none)") != "(none)"}
+    try:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE.write_text(json.dumps({"key": key, "packages": newest}))
+    except OSError:
+        pass
+    return newest
+
+
+def changes():
+    """Driver packages that changed, newest first: {when, name, old, new}.
+    From apt's own log; one line a day for each family."""
+    blocks = []
+    for path in glob.glob(str(ROOT / "var/log/apt/history.log*")):
+        if time.time() - mtime(path) > (CHANGE_DAYS + 31) * DAY:
+            continue
+        try:
+            with (gzip.open if path.endswith(".gz") else open)(path, "rt", errors="replace") as f:
+                blocks += f.read().split("\n\n")
+        except (OSError, EOFError):
+            continue
+    found = {}
+    for block in blocks:
+        start = re.search(r"Start-Date: (\S+)\s+(\S+)", block)
+        if not start:
+            continue
+        when = datetime.fromisoformat(f"{start[1]}T{start[2]}").timestamp()
+        if time.time() - when > CHANGE_DAYS * DAY:
+            continue
+        for what, items in re.findall(r"(?m)^(Install|Upgrade|Downgrade|Remove|Purge): (.*)$", block):
+            for package, versions in re.findall(r"([^\s,]+?)(?::\w+)? \(([^)]*)\)", items):
+                name, vs = family(package), [v for v in versions.split(", ") if v != "automatic"]
+                if not name or not vs:
+                    continue
+                kernel = re.fullmatch(r"linux-image-(\d\S*?)(-[a-z]+)?", package)
+                old, new = ("", kernel[1] if kernel else vs[0]) if what == "Install" else (vs[0], vs[-1])
+                if what in ("Remove", "Purge"):
+                    if name != "NVIDIA" or not re.match(r"nvidia-driver", package):
+                        continue       # old kernels going are no news
+                    new = "removed"
+                if name == "Kernel" and not kernel or package.startswith("linux-") and name == "NVIDIA":
+                    continue           # its image says it; the rest follows, NVIDIA's modules too
+                if what == "Install" and not kernel and not re.match(r"nvidia-driver", package):
+                    continue           # one more library of what was there
+                # the best line of the day: the package that stands for it, then a real step
+                main = next(p for n, _, p in FAMILIES if n == name)
+                rank = (bool(main and re.fullmatch(main, package)), short(old) != short(new), new != "removed", when)
+                key = (start[1], name)
+                if key not in found or rank > found[key][0]:
+                    if not kernel:
+                        old, new = between(old, new)
+                    if not rank[0] and name in ("Sound", "Mesa", "Firmware files"):   # several projects in one
+                        new += f" ({package})"
+                    found[key] = (rank, {"when": when, "name": name, "old": old, "new": new})
+    late = sorted((c for _, c in found.values()), key=lambda c: -c["when"])
+    images = [c for c in late if c["name"] == "Kernel"]
+    for c, before in zip(images, images[1:]):   # each kernel is a new package: apt doesn't say what it follows
+        c["old"] = before["new"]
+    return late
+
+
+def after(changed, t):
+    """What had changed in the three days before something began."""
+    last = next((c for c in changed if 0 <= t - c["when"] < 3 * DAY), None)
+    return f", after {last['name']} {last['new']}" if last else ""
+
+
+# --- the kernel's log --------------------------------------------------------
+
+def journal(*args):
+    """[(time, boot, message)], oldest first."""
+    lines = []
+    for line in run("journalctl", "--no-pager", "-o", "json", "--output-fields=MESSAGE,_BOOT_ID", *args).splitlines():
+        try:
+            j = json.loads(line)
+            m = j.get("MESSAGE") or ""
+            m = bytes(m).decode(errors="replace") if isinstance(m, list) else str(m)   # not text: a list of bytes
+            lines.append((int(j["__REALTIME_TIMESTAMP"]) / 1e6, j.get("_BOOT_ID", ""), m))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return lines
+
+
+def kind(message):
+    """The message without its numbers: the same one each time."""
+    return re.sub(r"0x[0-9a-fA-F]+|\b[0-9a-fA-F]{4,}\b|\d+", "#", message).strip()
+
+
+def driver(message):
+    m = re.match(r"\[?([A-Za-z][\w-]*)", message)
+    return m[1] if m else "kernel"
+
+
+def boots(log):
+    """[(boot, start, kernel)], oldest first, from each one's first line."""
+    return [(b, t, m.split()[2]) for t, b, m in log if m.startswith("Linux version ")]
+
+
+def kernel_errors(log, sessions, changed):
+    """A line for each driver that logged errors in this session: new ones,
+    with when they began and what had changed then, before the usual ones."""
+    if not sessions:
+        return []
+    order = {b: i for i, (b, *_) in enumerate(sessions)}
+    now = sessions[-1][0]
+    first, count, says = {}, {}, {}
+    for t, b, m in log:
+        if b not in order or not kind(m) or m.startswith("Linux version "):
+            continue
+        k = kind(m)
+        first.setdefault(k, (order[b], t))
+        if b == now:
+            count[k] = count.get(k, 0) + 1
+            says.setdefault(k, m)
+    lines = {}
+    for k, n in count.items():
+        at, t = first[k]
+        new = at >= BEFORE and time.time() - t < NEW_DAYS * DAY
+        line = lines.setdefault(driver(says[k]), {"new": None, "count": 0, "says": says[k], "kind": k})
+        line["count"] += n
+        if new and line["new"] is None:
+            line.update(new=t, says=says[k], kind=k)
+    found = []
+    for name, line in lines.items():
+        times = f"{line['count']} error{'s' * (line['count'] > 1)}"
+        if line["new"] is None:
+            found.append(health(f"errors {name}", f"Kernel, {name}: {times}, none new", "info", line["says"]))
+            continue
+        found.append(health(f"new error {line['kind']}", f"Kernel, {name}: {times}, new since {day(line['new'])}{after(changed, line['new'])}",
+                            "warn", line["says"]))
+    return sorted(found, key=lambda h: h["state"] != "warn")
+
+
+def serious(log, sessions, changed):
+    now = sessions[-1][0] if sessions else ""
+    found = []
+    for pattern, state, what in SERIOUS:
+        hits = [(t, b, m) for t, b, m in log if re.search(pattern, m)]
+        if not hits or time.time() - hits[-1][0] > 14 * DAY:
+            continue
+        t, b, m = hits[-1]
+        here = b == now
+        found.append(health(f"serious {what} {day(t)}", f"{what}, {'in this session' if here else day(t)}{after(changed, t)}",
+                            state if here or state == "info" else "warn", m))
+    return found
+
+
+def cut_short(sessions):
+    """Sessions that ended without a shutdown: frozen, or the power went."""
+    clean = {b for _, b, _ in journal(f"--since=-{LOG_DAYS}days", "SYSLOG_IDENTIFIER=systemd-shutdown", "+",
+                                      "SYSLOG_IDENTIFIER=systemd-journald", "-g", "systemd-shutdow|remaining processes")}
+    if not clean:
+        return []       # this log doesn't say
+    late = [(t, k) for b, t, k in sessions[:-1][-10:] if b not in clean]
+    if not late:
+        return [health("shutdowns", "The last sessions all shut down cleanly", "ok")]
+    t, k = late[-1]
+    recent = time.time() - t < NEW_DAYS * DAY
+    return [health(f"cut short {day(t)}", f"{len(late)} of the last {len(sessions[:-1][-10:])} sessions ended without a shutdown",
+                   "warn" if recent else "info", f"the last one began {day(t)}, kernel {k}: a freeze, or the power went")]
+
+
+# --- the hardware ------------------------------------------------------------
+
+def health(name, value, state, note=""):
+    """name: the same as long as it is the same trouble (check)."""
+    return {"id": f"{state} {name}".replace("\n", " "), "value": value[:1].upper() + value[1:], "state": state, "note": note}
+
+
+def version_row(group, name, installed, newest, state, note=""):
+    return {"group": group, "name": name, "installed": installed, "newest": newest, "state": state, "note": note}
+
+
+def cards():
+    """The display devices' makes on the PCI bus."""
+    return {read(d / "vendor") for d in SYS.glob("bus/pci/devices/*") if read(d / "class").startswith("0x03")}
+
+
+def nvidia_loaded():
+    m = re.search(r"\s(\d{3}\.\d+(?:\.\d+)?)\s", read(ROOT / "proc/driver/nvidia/version"))
+    return m[1] if m else ""
+
+
+def kernels():
+    """The installed kernels, newest first."""
+    return sorted((p.name[len("vmlinuz-"):] for p in (ROOT / "boot").glob("vmlinuz-*")), key=numbers, reverse=True)
+
+
+def has_nvidia(kernel):
+    modules = ROOT / "lib/modules" / kernel
+    return any(next(modules.glob(p), None) for p in ("kernel/nvidia-*/nvidia.ko*", "updates/**/nvidia.ko*", "extra/**/nvidia.ko*"))
+
+
+def bare(kernel):
+    return re.sub(r"-[a-z]+$", "", kernel)
+
+
+def driver_rows(packages, best):
+    rows = []
+
+    def add(name, installed, late, note=""):
+        """late: the newest, or None: nothing newer."""
+        if not installed:
+            return
+        if late:
+            installed, late = between(installed, late)
+        rows.append(version_row("Drivers", name, installed if late else short(installed), late or "", "new" if late else "ok", note))
+
+    now, have = running(), kernels()
+    installed, late = packages.newer("Kernel")
+    if late:
+        rows.append(version_row("Drivers", "Kernel", bare(now), re.sub(r"\.\d+$", "", late), "new"))
+    elif have and numbers(have[0]) > numbers(now):
+        rows.append(version_row("Drivers", "Kernel", bare(now), bare(have[0]), "restart", "installed; runs after a restart"))
+    else:
+        rows.append(version_row("Drivers", "Kernel", bare(now), "", "ok"))
+
+    makes = cards()
+    loaded, package = nvidia_loaded(), packages.stands_for("NVIDIA")
+    if "0x10de" in makes or package:
+        installed, late = packages.newer("NVIDIA")
+        kind_of = package.removeprefix("nvidia-driver-") if package else ""
+        shown = f"{short(installed or '') or 'none'}{f' ({kind_of})' if kind_of else ''}"
+        other = next((p for p in best or {} if p.startswith("nvidia-driver-") and p != package), None)
+        if installed and loaded and loaded != short(installed):   # programs and kernel half don't fit: no 3D, no video
+            rows.append(version_row("Drivers", "NVIDIA", f"{loaded} runs", shown, "restart", "the new one runs after a restart"))
+        elif late:
+            rows.append(version_row("Drivers", "NVIDIA", shown, between(installed, late)[1], "new"))
+        elif other:
+            rows.append(version_row("Drivers", "NVIDIA", shown, f"{short(best[other])} ({other.removeprefix('nvidia-driver-')})", "best"))
+        else:
+            rows.append(version_row("Drivers", "NVIDIA", shown, "", "ok" if package else "info"))
+    add("AMD graphics (Mesa)" if "0x1002" in makes else "Graphics (Mesa)", *packages.newer("Mesa"))
+    for name in ("X server", "Sound", "Bluetooth", "Touchpad"):
+        add({"Sound": "Sound (PipeWire)", "Bluetooth": "Bluetooth (BlueZ)"}.get(name, name), *packages.newer(name))
+    for package in best or {}:
+        if package not in packages.version and not re.match(r"nvidia-|linux-", package):   # Broadcom's Wi-Fi
+            rows.append(version_row("Drivers", package, "none", short(best[package]), "best"))
+    return rows
+
+
+def wifi_firmware():
+    """[(interface's driver, firmware)], as ethtool -i asks for them."""
+    found = []
+    for path in SYS.glob("class/net/*/wireless"):
+        name, answer = path.parent.name, array.array("B", struct.pack("I", 3) + b"\0" * 192)   # ETHTOOL_GDRVINFO
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                fcntl.ioctl(s, 0x8946, struct.pack("16sP", name.encode(), answer.buffer_info()[0]))   # SIOCETHTOOL
+        except OSError:
+            continue
+        text = [answer.tobytes()[a:a + 32].split(b"\0")[0].decode(errors="replace") for a in (4, 68)]
+        if text[1] and text[1] != "N/A":
+            found.append((text[0], text[1].split()[0]))
+    return found
+
+
+def microcode(packages):
+    m = re.search(r"(?m)^microcode\s*: (\S+)", read(ROOT / "proc/cpuinfo"))
+    if not m:
+        return []
+    make = "amd64" if "AuthenticAMD" in read(ROOT / "proc/cpuinfo") else "intel"
+    package = f"{make}-microcode"
+    late = packages.candidate[package] if package in packages.waiting else ""
+    return [version_row("Firmware", "CPU microcode", m[1], short(late), "new" if late else "ok" if package in packages.version else "info",
+                        "" if package in packages.version else f"{package} isn't installed")]
+
+
+def firmware_rows(packages, devices, updates):
+    rows = []
+    offered = {d.get("DeviceId"): (d.get("Releases") or [{}])[0].get("Version", "") for d in updates}
+
+    dmi = SYS / "class/dmi/id"
+    bios = read(dmi / "bios_version")
+    if bios:
+        date = re.sub(r"(\d\d)/(\d\d)/(\d{4})", r"\3-\1-\2", read(dmi / "bios_date"))
+        system = next((d for d in devices if d.get("Name") == "System Firmware"), {})
+        late = offered.get(system.get("DeviceId"), "")
+        rows.append(version_row("Firmware", "BIOS", f"{bios.split('.')[-1] if '.' in bios else bios} ({date})", late, "new" if late else "info",
+                                "" if late else "see the maker's support page"))
+    rows += microcode(packages)
+    installed, late = packages.newer("Firmware files")
+    if installed:
+        old, new = between(installed, late) if late else (short(installed), "")
+        rows.append(version_row("Firmware", "Firmware files", old, new, "new" if late else "ok"))
+    for path in SYS.glob("bus/pci/devices/*/vbios_version"):
+        rows.append(version_row("Firmware", "AMD graphics BIOS", read(path), "", "info"))
+    for path in ROOT.glob("proc/driver/nvidia/gpus/*/information"):
+        m = re.search(r"Video BIOS:\s*(\S+)", read(path))
+        if m and "?" not in m[1]:
+            rows.append(version_row("Firmware", "NVIDIA graphics BIOS", m[1], "", "info"))
+    for name, version in wifi_firmware():
+        rows.append(version_row("Firmware", f"Wi-Fi ({name})", version, "", "info"))
+    for d in devices:
+        if not d.get("Version") or d.get("Name") == "System Firmware" or d.get("Plugin") in ("cpu", "amd_gpu"):
+            continue   # shown above, or it has none
+        late = offered.get(d.get("DeviceId"), "")
+        rows.append(version_row("Firmware", d.get("Name", "?"), d["Version"], late, "new" if late else "info"))
+    return rows
+
+
+def disks():
+    found = []
+    for path in run("busctl", "--system", "--list", "tree", "org.freedesktop.UDisks2").split():
+        if "/drives/" not in path:
+            continue
+        ask = ["busctl", "--system", "--json=short"]
+        end = ["org.freedesktop.UDisks2", path]
+        model = ask_json(*ask, "get-property", *end, "org.freedesktop.UDisks2.Drive", "Model").get("data", "Disk")
+        nvme = ask_json(*ask, "call", *end, "org.freedesktop.UDisks2.NVMe.Controller", "SmartGetAttributes", "a{sv}", "0").get("data")
+        if nvme:
+            now = {k: v.get("data") for k, v in nvme[0].items()}
+            warned = ask_json(*ask, "get-property", *end, "org.freedesktop.UDisks2.NVMe.Controller", "SmartCriticalWarning").get("data")
+            used, spare, errors = now.get("percent_used", 0), now.get("avail_spare", 100), now.get("media_errors", 0)
+            bad = warned or errors or spare <= now.get("spare_thresh", 0)
+            found.append(health(f"disk {model}", f"{model}: {used}% worn, {spare}% spare, {errors} read errors",
+                                "bad" if bad else "warn" if used >= 80 else "ok", " ".join(warned or [])))
+            continue
+        failing = ask_json(*ask, "get-property", *end, "org.freedesktop.UDisks2.Drive.Ata", "SmartFailing").get("data")
+        if failing is not None:
+            found.append(health(f"disk {model}", f"{model}: {'says it is failing' if failing else 'no fault'}", "bad" if failing else "ok"))
+    return found
+
+
+def battery():
+    for b in SYS.glob("class/power_supply/BAT*"):
+        for unit in ("energy", "charge"):
+            full, design = read(b / f"{unit}_full"), read(b / f"{unit}_full_design")
+            if full.isdigit() and design.isdigit() and int(design):
+                left, cycles = round(100 * int(full) / int(design)), read(b / "cycle_count")
+                after = f" after {cycles} charges" if cycles not in ("", "0") else ""
+                return [health("battery", f"Battery: holds {left}% of when it was new{after}",
+                               "bad" if left < 40 else "warn" if left < 60 else "ok")]
+    return []
+
+
+def next_boot():
+    """What a restart needs: a boot image, NVIDIA's modules, an older kernel."""
+    have, nvidia = kernels(), has_nvidia(running()) or bool(nvidia_loaded())
+    if not have:
+        return []
+    new, found = have[0], []
+    missing = [what for what, there in (("boot image", (ROOT / f"boot/initrd.img-{new}").exists()),
+                                        ("NVIDIA driver", not nvidia or has_nvidia(new))) if not there]
+    if missing:
+        found.append(health(f"next boot {missing}", f"Next start: kernel {bare(new)} has no {' and no '.join(missing)}", "bad",
+                            "don't restart before xm-drivers update, or start the older kernel"))
+    else:
+        found.append(health("next boot", f"Next start: kernel {bare(new)} is complete", "ok"))
+    whole = [k for k in have[1:] if (ROOT / f"boot/initrd.img-{k}").exists() and (not nvidia or has_nvidia(k))]
+    found.append(health("fallback", f"To fall back on: kernel {bare(whole[0])}, in the boot menu" if whole else
+                        "No older kernel to fall back on", "ok" if whole else "info"))
+    try:
+        fs = os.statvfs(ROOT / "boot")
+        room = fs.f_bavail * fs.f_frsize // 1000000
+        found.append(health("boot room", f"Room for new kernels: {room} MB", "ok" if room >= BOOT_ROOM else "warn",
+                            "" if room >= BOOT_ROOM else "sudo apt autoremove takes old ones away"))
+    except OSError:
+        pass
+    return found
+
+
+def without_driver():
+    """Devices no driver took, of the kinds that need one."""
+    kinds = {"0x01": "storage", "0x02": "network", "0x03": "graphics", "0x04": "sound", "0x0c03": "USB", "0x0d": "wireless"}
+    found = []
+    for d in sorted(SYS.glob("bus/pci/devices/*")):
+        cls = read(d / "class")
+        what = next((w for c, w in kinds.items() if cls.startswith(c)), None)
+        if what and not (d / "driver").exists():
+            found.append(health(f"no driver {what} {read(d / 'vendor')}", f"No driver for a {what} device ({d.name})", "warn",
+                                f"lspci -nnks {d.name}"))
+    return found or [health("devices", "Every device has its driver", "ok")]
+
+
+def crashes():
+    recent = sorted(((mtime(p), p.name.split(".")[0].split("_")[-1]) for p in (ROOT / "var/crash").glob("*.crash")), reverse=True)
+    recent = [(t, n) for t, n in recent if time.time() - t < 14 * DAY]
+    if not recent:
+        return []
+    return [health(f"crashes {recent[0][1]} {day(recent[0][0])}", "Programs that crashed: " + ", ".join(f"{n} ({day(t)})" for t, n in recent[:4]),
+                   "warn" if time.time() - recent[0][0] < 2 * DAY else "info", "reports in /var/crash")]
+
+
+def failed_services():
+    names = [line.split()[0] for who in ([], ["--user"])
+             for line in run("systemctl", *who, "--failed", "--plain", "--no-legend").splitlines() if line.split()]
+    return [health(f"services {names}", "Services that failed: " + ", ".join(names), "warn", "systemctl status NAME says why")] if names else []
+
+
+def apt_state(packages, devices):
+    found = []
+    if packages.unfinished:
+        found.append(health(f"unfinished {packages.unfinished}", f"Half installed: {', '.join(packages.unfinished[:4])}", "bad",
+                            "sudo dpkg --configure -a finishes it"))
+    age = int((time.time() - lists_time()) // DAY)
+    if lists_time():
+        found.append(health("lists", f"Last looked for newer versions {'today' if age < 1 else f'{age} days ago' if age > 1 else 'yesterday'}",
+                            "warn" if age > LISTS_DAYS else "ok"))
+    if (ROOT / "var/run/reboot-required").exists():
+        found.append(health("restart", "Ubuntu asks for a restart", "restart",
+                            " ".join(sorted(set(read(ROOT / "var/run/reboot-required.pkgs").split())))))
+    return found
+
+
+# --- the report --------------------------------------------------------------
+
+def report(quick=False):
+    with ThreadPoolExecutor(12) as pool:
+        go = pool.submit
+        packages, changed = go(Packages), go(changes)
+        devices = go(ask_json, "fwupdmgr", "get-devices", "--json")
+        updates = go(ask_json, "fwupdmgr", "get-updates", "--json")
+        since = f"--since=-{LOG_DAYS}days"
+        log = go(journal, since, "_TRANSPORT=kernel", "-p", "warning")
+        starts = go(journal, since, "_TRANSPORT=kernel", "-p", "notice..notice", "-g", "^Linux version ")
+        errors = go(journal, since, "_TRANSPORT=kernel", "-p", "err")
+        rest = [go(f) for f in (next_boot, disks, battery, without_driver, failed_services, crashes)]
+        best = go(lambda: recommended(packages.result(), quick))
+        sessions = boots(starts.result())
+        cut = go(cut_short, sessions)
+        packages, changed, best = packages.result(), changed.result(), best.result()
+        devices, updates = devices.result().get("Devices") or [], updates.result().get("Devices") or []
+        checks = (apt_state(packages, devices) + serious(log.result(), sessions, changed)
+                  + kernel_errors(errors.result(), sessions, changed) + cut.result() + [h for r in rest for h in r.result()])
+    versions = driver_rows(packages, best) + firmware_rows(packages, devices, updates)
+    rank = {"bad": 0, "restart": 1, "warn": 2, "ok": 3, "info": 4}
+    dmi = SYS / "class/dmi/id"
+    missing = [p for p in best or {} if p not in packages.version]
+    return {
+        "made": int(time.time()),
+        "machine": f"{read(dmi / 'sys_vendor')} {read(dmi / 'product_name')}".strip(),
+        "pending": best is None,
+        "versions": versions,
+        "health": sorted(checks, key=lambda h: rank[h["state"]]),
+        "changes": changed,
+        "waiting": packages.waiting,
+        "recommended": missing if any(r["state"] == "best" for r in versions) else [],
+        "firmware": [d.get("Name", "?") for d in updates],
+    }
+
+
+WORDS = {"ok": "ok", "new": "newer", "best": "recommended", "restart": "restart", "warn": "look", "bad": "problem", "info": ""}
+COLOURS = {"ok": "32", "new": "33", "best": "33", "restart": "33", "warn": "33", "bad": "31"}
+
+
+def text(r, colour=False):
+    paint = lambda s, state: f"\033[{COLOURS[state]}m{s}\033[0m" if colour and state in COLOURS else s
+    bold = lambda s: f"\033[1m{s}\033[0m" if colour else s
+    out = [bold(f"Drivers and firmware, {r['machine'] or 'this machine'}, {datetime.fromtimestamp(r['made']):%Y-%m-%d %H:%M}")]
+    group = None
+    for v in r["versions"]:
+        if v["group"] != group:
+            group = v["group"]
+            out += ["", bold(f"{group:<32}{'installed':<28}newest")]
+        line = f"  {v['name'][:28]:<30}{v['installed'][:26]:<28}"
+        out.append((line + paint(f"{v['newest'] or (v['installed'][:23] if v['state'] == 'ok' else '-'):<24}{WORDS[v['state']]}", v["state"])).rstrip()
+                   + (f"\n      {v['note']}" if v["note"] else ""))
+    out += ["", bold("Health")]
+    for h in r["health"]:
+        out.append(f"  {paint(f'{WORDS[h['state']] or '-':<10}', h['state'])}{h['value']}" + (f"\n            {h['note'][:200]}" if h["note"] else ""))
+    out += ["", bold("Recent changes")]
+    out += [f"  {day(c['when']):<10}{c['name']:<18}{(c['old'] + ' -> ' if c['old'] else '') + c['new']}" for c in r["changes"][:25]] or ["  none"]
+    return "\n".join(out)
+
+
+# --- what it does ------------------------------------------------------------
+
+def step(*cmd):
+    """Shown, then run, in this terminal."""
+    print(f"\n$ {' '.join(cmd)}", flush=True)
+    try:
+        return subprocess.run(cmd).returncode
+    except OSError as e:
+        print(f"xm-drivers: {e}", file=sys.stderr)
+        return 127
+
+
+def restart_needed():
+    for row in report(quick=True)["versions"]:
+        if row["state"] == "restart":
+            print(f"\n{row['name']}: the new one runs after a restart.")
+
+
+def look():
+    failed = step("sudo", "apt-get", "update")
+    step("fwupdmgr", "refresh")   # says so itself if it had looked today
+    CACHE.unlink(missing_ok=True)
+    print("\nWhat Ubuntu recommends for this machine...", flush=True)
+    print("\n" + text(report(), sys.stdout.isatty()))
+    return failed
+
+
+def update():
+    packages = Packages()
+    if not packages.waiting:
+        print("No newer driver packages wait. (xm-drivers look asks for them.)")
+        return 0
+    for p in packages.waiting:
+        print(f"  {p:<48}{packages.version[p]} -> {packages.candidate[p]}")
+    failed = step("sudo", "apt-get", "install", "--only-upgrade", *packages.waiting)
+    restart_needed()
+    return failed
+
+
+def install_recommended():
+    print("What Ubuntu recommends for this machine...", flush=True)
+    r, packages = report(), Packages()
+    if not r["recommended"]:
+        print("The recommended drivers are installed.")
+        return 0
+    before = [p for p in packages.version if re.match(r"nvidia-driver-\d|linux-modules-nvidia-\S*-[a-z]+(-hwe-[\d.]+)?$", p)]
+    print("apt says next what it takes away and what it adds, and asks.")
+    if before:
+        print(f"The way back, if the new one is worse:\n  sudo apt-get install {' '.join(before)}")
+    failed = step("sudo", "apt-get", "install", *r["recommended"])
+    restart_needed()
+    return failed
+
+
+def changelog():
+    """What waits from Ubuntu's server, what is installed from its own notes."""
+    packages, parts = Packages(), []
+    names = {}
+    for p in packages.waiting:
+        names.setdefault(family(p), p)
+    for p in names.values():
+        parts.append(f"=== {p}: {packages.version[p]} -> {packages.candidate[p]} (waits)\n\n"
+                     + (run("apt-get", "changelog", p) or "no changelog to be had\n")[:6000])
+    for name, *_ in FAMILIES:
+        p = f"linux-modules-{running()}" if name == "Kernel" else packages.stands_for(name)   # the kernel itself, not the package that names it
+        if p and name not in names:
+            for path in glob.glob(str(ROOT / f"usr/share/doc/{p}/changelog.Debian.gz")):
+                try:
+                    with gzip.open(path, "rt", errors="replace") as f:
+                        parts.append(f"=== {p}: {packages.version.get(p, '')} (installed)\n\n" + "".join(f.readlines()[:80]))
+                except (OSError, EOFError):
+                    pass
+    return page("\n\n".join(parts) or "No changelogs.")
+
+
+def page(what):
+    if not sys.stdout.isatty():
+        print(what)
+        return 0
+    return subprocess.run(["less", "-R"], input=what.encode()).returncode
+
+
+def save():
+    folder = next((d for d in (HOME / "Documents", HOME) if d.is_dir()))
+    path = folder / f"drivers-{datetime.now():%Y-%m-%d-%H%M}.txt"
+    path.write_text(text(report()) + "\n")
+    pop_up("low", "Drivers: report saved", str(path).replace(str(HOME), "~", 1))
+    print(path)
+    return 0
+
+
+def pop_up(urgency, title, body):
+    subprocess.run(["xm-notify", "-u", urgency, "drivers", f"\U000F061A  {title}", body])
+
+
+def check():
+    """A pop-up for what is wrong now and wasn't the last time."""
+    os.nice(19)
+    r = report()
+    wrong = {h["id"]: h for h in r["health"] if h["state"] in ("bad", "warn")}
+    told = set(read(SEEN).splitlines())
+    fresh = [h for i, h in wrong.items() if i not in told]
+    SEEN.parent.mkdir(parents=True, exist_ok=True)
+    SEEN.write_text("".join(f"{i}\n" for i in wrong))   # one that went and comes back is told of again
+    if fresh:
+        more = f"\nand {len(fresh) - 3} more" if len(fresh) > 3 else ""
+        escape = lambda s: s.replace("&", "&amp;").replace("<", "&lt;")
+        pop_up("critical" if any(h["state"] == "bad" for h in fresh) else "normal", "Drivers: something new to look at",
+               "\n".join(escape(h["value"]) for h in fresh[:3]) + more + "\nAlt+Ctrl+D shows it all")
+    return 0
+
+
+COMMANDS = {
+    "look": look, "update": update, "recommended": install_recommended, "changelog": changelog, "save": save, "check": check,
+    "firmware": lambda: step("fwupdmgr", "update"),
+    "log": lambda: page(run("journalctl", "--no-pager", "-k", "-p", "warning") or "No warnings."),
+}
+
+
+def main(args):
+    if not args:
+        print(text(report(), sys.stdout.isatty()))
+        return 0
+    if args[0] == "--json" and args[1:] in ([], ["--quick"]):
+        print(json.dumps(report(quick=len(args) > 1)))
+        return 0
+    if args[0] == "do" and len(args) == 2 and args[1] in COMMANDS:
+        try:
+            failed = COMMANDS[args[1]]()
+        except KeyboardInterrupt:
+            failed = 130
+        if args[1] not in ("log", "changelog"):   # less waits by itself
+            try:
+                input(f"\n{'It did not finish: see above. ' if failed else ''}Enter closes this window. ")
+            except (EOFError, KeyboardInterrupt):
+                pass
+        return failed
+    if len(args) == 1 and args[0] in COMMANDS:
+        return COMMANDS[args[0]]()
+    print(__doc__.split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

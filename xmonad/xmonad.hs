@@ -111,6 +111,7 @@ myKeys c = keymap
         , ("M-S-z", run "Night light on/off"       "xm-nightlight toggle")
         , ("M-C-z", addName "Night light: warmth and hours" (toggleWindow "xm-nightlight-panel" (spawn "xm-nightlight-panel --key")))
         , ("M-C-t", addName "Theme: the desktop's colours" (toggleWindow "xm-theme-panel" (spawn "xm-theme-panel --key")))
+        , ("M-C-d", addName "Drivers: versions and problems" (toggleWindow "xm-drivers-panel" (spawn "xm-drivers-panel --key")))
         , ("M-S-p", run "Next power profile"       "xm-power cycle")
         , ("M-S-n", run "Do not disturb on/off"    "xm-dnd toggle")
         , ("M-S-a", run "Keep awake on/off"        "xm-dim awake")
@@ -188,7 +189,7 @@ cheatSheet ks = addName "These shortcuts" $
   toggleWindow "xm-keys" (showSheet "xm-keys-hold --key" ks)
 
 -- A window one key opens and the same key closes (the help window, the net
--- panel, the night light, the theme). Not open: run start. Open here: mark it _XM_TOGGLE and it closes
+-- panel, the night light, the theme, the drivers). Not open: run start. Open here: mark it _XM_TOGGLE and it closes
 -- itself, but only on a new press: holding the keys repeats the press ~25
 -- times a second, and the window ignores repeats of the press that opened
 -- it. Marking instead of starting the program again keeps repeats cheap
@@ -610,6 +611,7 @@ markLoading = do
 isGlass :: Query Bool
 isGlass = resource =? "xm-keys" <||> resource =? "xm-netwatch" <||> resource =? "xm-overview"
           <||> resource =? "xm-nightlight-panel" <||> resource =? "xm-theme-panel"
+          <||> resource =? "xm-drivers-panel"
 
 -- Mapped before xmonad managed it: opened while xmonad restarted (Alt+Q),
 -- drawn already. xm-loading saw it map with no mark and won't watch it, so
@@ -682,6 +684,7 @@ myManageHook = composeAll
   , resource  =? "xm-netwatch" --> doCenterFloat -- net panel (Alt+Ctrl+/)
   , resource  =? "xm-nightlight-panel" --> doCenterFloat -- night light (Alt+Ctrl+Z)
   , resource  =? "xm-theme-panel" --> doCenterFloat -- theme (Alt+Ctrl+T)
+  , resource  =? "xm-drivers-panel" --> doCenterFloat -- drivers (Alt+Ctrl+D)
   , resource  =? "xm-overview" --> doCenterFloat -- all workspaces (Super twice)
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
@@ -787,6 +790,9 @@ myStartupHook = do
   spawn "xm-tray"
   spawnOnce "xm-charge restore"      -- battery charge limit you last chose
   spawnOnce "xm-wifi-agent"          -- asks for Wi-Fi passwords (no icon)
+  -- a pop-up if a driver, the firmware or a disk has a problem it hadn't at
+  -- the last login; once the login is over: it reads a month of kernel log
+  spawnOnce "sleep 60; xm-drivers check"
   -- the power key opens the session menu instead of powering off right away
   spawnOnce "systemd-inhibit --what=handle-power-key --who=xmonad --why='Power key opens the session menu' --mode=block sleep infinity"
   spawn (afterWelcome ++ "sleep 2; xm-tray raise")   -- every start and restart: tray above the bar
@@ -893,6 +899,7 @@ programNames = M.fromList
   , ("xm-netwatch",          "Net panel")   -- Alt+Ctrl+/
   , ("xm-nightlight-panel",  "Night light") -- Alt+Ctrl+Z
   , ("xm-theme-panel",       "Theme")       -- Alt+Ctrl+T
+  , ("xm-drivers-panel",     "Drivers")     -- Alt+Ctrl+D
   , ("xm-overview",          "Workspaces")  -- Super twice
   ]
 

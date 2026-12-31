@@ -727,11 +727,12 @@ def toggled_stub(cls):
 
 class ToggledWindows(XmonadCase):
     """Alt+/ (help window), Alt+Ctrl+/ (net panel), Alt+Ctrl+Z (night
-    light) and Alt+Ctrl+T (theme): one press opens, the next closes. The window closes itself when xmonad marks it _XM_TOGGLE;
+    light), Alt+Ctrl+T (theme) and Alt+Ctrl+D (drivers): one press opens, the next closes. The window closes itself when xmonad marks it _XM_TOGGLE;
     test_perf.ToggledWindows runs the real ones."""
     KEYS = [("alt+slash", "xm-keys-hold", "xm-keys"), ("ctrl+alt+slash", "xm-netwatch", "xm-netwatch"),
             ("ctrl+alt+z", "xm-nightlight-panel", "xm-nightlight-panel"),
-            ("ctrl+alt+t", "xm-theme-panel", "xm-theme-panel")]
+            ("ctrl+alt+t", "xm-theme-panel", "xm-theme-panel"),
+            ("ctrl+alt+d", "xm-drivers-panel", "xm-drivers-panel")]
 
     def open(self, xkey, prog, cls):
         self.sb.stub(prog, toggled_stub(cls))
@@ -1252,7 +1253,7 @@ class FrostedPlaceholder(XmonadCase):
         """The help window and the net panel are see-through: no light frost,
         but no empty bordered frame either while GTK starts."""
         self.start_watcher()
-        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel"):
+        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-drivers-panel"):
             with self.subTest(cls=cls):
                 start = time.monotonic()
                 w = self.window(cls=cls, paint_delay=800)
@@ -1589,7 +1590,7 @@ class ClosePuff(XmonadCase):
     def test_the_help_window_and_net_panel_do_not_puff(self):
         """They fade themselves out (their toggle part): a dark window, a
         frame of sharp desktop, then a puff was a blink."""
-        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel"):
+        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-drivers-panel"):
             with self.subTest(cls=cls):
                 w = self.window(cls=cls)
                 self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))

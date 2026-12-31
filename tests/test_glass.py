@@ -1,4 +1,4 @@
-"""The glass windows (help, net panel, night light, theme, workspaces), the real ones
+"""The glass windows (help, net panel, night light, theme, drivers, workspaces), the real ones
 with your xmonad.hs, xm-loading and a real picom in a hidden Xvfb screen: each
 appears once and disappears once, however it is closed. They stand over
 mid-grey: the window is darker, a frost puff lighter, so whatever comes after
@@ -17,7 +17,8 @@ NEAR = 3   # two grabs this close are the same brightness
 
 class GlassWindow(ThroughPicom):
     """One of them, opened by its key."""
-    real = ("xm-loading", "xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-theme", "xm-overview")
+    real = ("xm-loading", "xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-theme", "xm-drivers-panel",
+            "xm-overview")
 
     def setUp(self):
         super().setUp()
@@ -127,6 +128,13 @@ class NightLight(GlassWindow):
 class Theme(GlassWindow):
     def test_once(self):
         self.once("xm-theme-panel", "ctrl+alt+t", "Escape", "Return", "ctrl+alt+t")
+
+
+class Drivers(GlassWindow):
+    """Its lists come in after it opened: it keeps its size."""
+
+    def test_once(self):
+        self.once("xm-drivers-panel", "ctrl+alt+d", "Escape", "Return", "ctrl+alt+d")
 
 
 class Workspaces(GlassWindow):

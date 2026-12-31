@@ -6,6 +6,16 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.22.0 — 2026-12-31
+
+- **Alt+Ctrl+D**: a panel for drivers and firmware, in the theme panel's look. Every version you
+  have beside the newest or recommended one; what goes wrong, with new kernel errors told from
+  the usual ones and what had been updated just before they began; recent updates. From it: look
+  for newer versions, install them, the recommended driver or firmware, read the changelogs and
+  the kernel's warnings, save the report. `xm-drivers` prints the same in a terminal.
+- A minute after login a pop-up tells of a driver, firmware or disk problem that is new.
+- The λ on the bar does nothing when clicked: it opened dmenu (Alt+P still does).
+
 ## 1.21.0 — 2026-12-31
 
 - A web link clicked in any program asks where to open: your browsers, the one picked last on

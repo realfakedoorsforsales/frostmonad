@@ -1394,7 +1394,7 @@ class ToggleWhileLoading(ScriptCase):
     """The help window and net panel: a second start while the first is
     still loading GTK (a key repeat on a slow start) passes its press on by
     a signal. Before the handlers were set, that signal killed the first."""
-    real = ("xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-theme")
+    real = ("xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-theme", "xm-drivers-panel")
 
     def test_the_loading_window_survives(self):
         x = Xvfb(self.sb)
@@ -1403,11 +1403,13 @@ class ToggleWhileLoading(ScriptCase):
         sheet.write_text(">> Help\nAlt+/                   These shortcuts\n")
         for cmd, cls in ((["xm-keys-hold", "--key", sheet], "xm-keys"), (["xm-netwatch", "--key"], "xm-netwatch"),
                          (["xm-nightlight-panel", "--key"], "xm-nightlight-panel"),
-                         (["xm-theme-panel", "--key"], "xm-theme-panel")):
+                         (["xm-theme-panel", "--key"], "xm-theme-panel"),
+                         (["xm-drivers-panel", "--key"], "xm-drivers-panel")):
             with self.subTest(cls=cls):
                 first = self.sb.popen(*cmd, start_new_session=True)
                 self.addCleanup(lambda p=first: (p.poll() is None and p.kill(), p.wait()))
-                time.sleep(0.05)   # still importing GTK
+                lock = self.sb.run_dir / f"{cls}.lock"   # its own by then, and still importing GTK
+                wait_for(lambda: lock.exists() and lock.read_text(), 10, 0.01, what=f"{cls} to start")
                 self.sb.run(*cmd, timeout=10)
                 time.sleep(0.3)
                 self.assertIsNone(first.poll(), f"{cls} killed by the second start")

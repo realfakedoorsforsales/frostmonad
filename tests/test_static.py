@@ -635,7 +635,7 @@ class NetPanel(unittest.TestCase):
         self.assertIn("round % 15 == 0", feed, "no full snapshot every 30 s")
 
     def test_toggle_code_is_the_same_in_every_window(self):
-        for other in ("xm-netwatch", "xm-nightlight-panel", "xm-theme-panel"):
+        for other in ("xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-drivers-panel"):
             self.assertEqual(toggle_part("xm-keys-hold"), toggle_part(other), other)
 
     def test_every_window_of_ours_is_glass(self):
@@ -643,7 +643,8 @@ class NetPanel(unittest.TestCase):
         exclude = re.search(r'\{ match = "(.*?)"; blur-background = false; \}', conf).group(1)
         scripts = [p.name for p in sorted((REPO / "xmonad/bin").glob("xm-*"))
                    if "\ndef glass(win):" in p.read_text(errors="replace")]   # a new one too
-        self.assertEqual(scripts, ["xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-overview", "xm-theme-panel"])
+        self.assertEqual(scripts, ["xm-drivers-panel", "xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-overview",
+                                   "xm-theme-panel"])
         for script in scripts:
             with self.subTest(script=script):
                 src = text(f"xmonad/bin/{script}")
@@ -674,6 +675,12 @@ class NetPanel(unittest.TestCase):
                            capture_output=True, text=True, timeout=5)
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout, "")
+
+    def test_the_logo_on_the_bar_is_no_button(self):
+        """It opened dmenu; Alt+P does."""
+        left = re.search(r'template =\n(.*?)%UnsafeXMonadLog%', text("xmonad/xmobar/xmobarrc"), re.S)[1]
+        self.assertIn("<fn=2>", left)
+        self.assertNotIn("<action", left)
 
     def test_a_click_on_the_net_speeds_opens_it(self):
         self.assertIn("<action=`xm-netwatch`>%net%</action>", text("xmonad/xmobar/xmobarrc"))
