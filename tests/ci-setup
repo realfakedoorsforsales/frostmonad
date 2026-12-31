@@ -11,7 +11,7 @@ packages=()
 eval "$(sed -n '/^packages=(/,/^)/p' install.sh)"
 apt-get update -q
 apt-get install -y -q "${packages[@]}" ca-certificates curl dbus fontconfig git iproute2 \
-  libglib2.0-bin perl procps python3-dbus tzdata wget xauth xkb-data xz-utils yaru-theme-gtk zenity
+  libglib2.0-bin perl procps python3-dbus tzdata wget xauth xdg-utils xkb-data xz-utils yaru-theme-gtk zenity
 
 id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
 eval "$(grep -E '^font_(url|sum)=' install.sh)"

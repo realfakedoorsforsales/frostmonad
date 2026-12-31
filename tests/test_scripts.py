@@ -1841,7 +1841,7 @@ class InstallScript(InstallBase):
         "config/gtk-3.0/settings.ini": ".config/gtk-3.0/settings.ini",
         "config/gtk-4.0/settings.ini": ".config/gtk-4.0/settings.ini",
         "config/autorandr/postswitch": ".config/autorandr/postswitch",
-        "config/applications/transmission-gtk.desktop": ".local/share/applications/transmission-gtk.desktop",
+        "config/applications/xmonad-mimeapps.list": ".config/xmonad-mimeapps.list",
         "config/dbus-1/org.kde.StatusNotifierWatcher.service":
             ".local/share/dbus-1/services/org.kde.StatusNotifierWatcher.service",
         "config/autostart/picom.desktop": ".config/autostart/picom.desktop",
@@ -1858,6 +1858,10 @@ class InstallScript(InstallBase):
         for src, dest in self.WHERE.items():
             with self.subTest(file=src):
                 self.assertEqual((self.sb.home / dest).read_bytes(), (self.repo / src).read_bytes())
+        for launcher in ("transmission-gtk", "xm-open"):   # with your home filled in
+            ours = (self.repo / f"config/applications/{launcher}.desktop").read_text()
+            self.assertEqual(self.installed(f".local/share/applications/{launcher}.desktop"),
+                             ours.replace("Exec=@HOME@/", f"Exec={self.sb.home}/"))
         for script in (self.repo / "xmonad/bin").glob("xm-*"):
             self.assertTrue(os.access(self.sb.home / ".local/bin" / script.name, os.X_OK), script.name)
         self.assertFalse((self.sb.home / ".config/xmonad/bin").exists(), "the scripts went into xmonad's folder")
@@ -1873,7 +1877,7 @@ class InstallScript(InstallBase):
             self.assertRegex(cache, rf"(?m)^{kind}=transmission-gtk\.desktop;$")
 
     def test_the_transmission_launcher_hands_over_what_it_opens(self):
-        """Through a shell, as ~/.local/bin isn't in every program's PATH: a
+        """By its full path, as ~/.local/bin isn't in every program's PATH: a
         torrent's name comes out whole, spaces, quotes and all."""
         self.install()
         got = self.sb.root / "got"

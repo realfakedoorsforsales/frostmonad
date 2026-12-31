@@ -1,0 +1,254 @@
+#!/usr/bin/python3
+"""Where a web link opens: asks, then goes there.
+
+    xm-open [LINK]   a menu of the browsers there are, the one picked last on
+                     top; above them the program the link belongs to, if it is
+                     installed (t.me: Telegram, YouTube: FreeTube...: APPS)
+
+Every program's links come here in this session: xm-open.desktop is its default
+browser (config/applications/xmonad-mimeapps.list; Ubuntu's own session keeps
+yours). Picked, a program that is open gets the link and you go to its window,
+on whatever workspace it is, growing as you land (xm-popjump); one that isn't
+is started. Escape: the link opens nowhere. With one place to open it in
+there is no menu. Links with a scheme of their own (tg:, steam:, magnet:) don't
+come here: the system knows their program.
+"""
+import fcntl
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+BROWSER, APP, LOST = "\U000F059F", "\U000F08C6", "\U000F0338"   # globe, window, broken link
+OURS = "xm-open.desktop"
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "xm-open"   # the browser picked last
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+WAIT = 3   # seconds a program with several windows has to show which one got the link
+# started from a program that doesn't have ~/.local/bin in its PATH
+os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + ":" + os.path.dirname(os.path.abspath(__file__))
+
+
+# --- links that belong to a program ------------------------------------------
+# Each takes a link (urlsplit) and gives what the program itself opens, or None
+# for a page it can't show: a login, a shop, a help page is for a browser.
+
+def telegram(u):
+    """t.me's pages as Telegram's own tg: links, which it takes from outside."""
+    if m := re.fullmatch(r"(\w{4,32})\.t\.me", u.hostname):   # name.t.me
+        path = f"{m[1]}{u.path}"
+    elif re.fullmatch(r"(www\.)?(t\.me|telegram\.(me|dog))", u.hostname):
+        path = u.path[1:]
+    else:
+        return None
+    more = f"&{u.query}" if u.query else ""
+    path = path.removesuffix("/")
+    if m := re.fullmatch(r"\+(\d+)", path):
+        return f"tg://resolve?phone={m[1]}{more}"
+    if m := re.fullmatch(r"(?:joinchat/|\+)([\w-]+)", path):
+        return f"tg://join?invite={m[1]}"
+    if m := re.fullmatch(r"(addstickers|addemoji)/(\w+)", path):
+        return f"tg://{m[1]}?set={m[2]}"
+    if m := re.fullmatch(r"addlist/([\w-]+)", path):
+        return f"tg://addlist?slug={m[1]}"
+    if path in ("proxy", "socks") and u.query:
+        return f"tg://{path}?{u.query}"
+    if path in ("share", "share/url") and u.query:
+        return f"tg://msg_url?{u.query}"
+    if m := re.fullmatch(r"c/(\d+)(?:/(\d+))?/(\d+)", path):   # a private channel's post
+        return f"tg://privatepost?channel={m[1]}&post={m[3]}" + (f"&thread={m[2]}" if m[2] else "") + more
+    # a name, its post, or a topic's; s/: the channel's page for browsers
+    m = re.fullmatch(r"(?:s/)?([A-Za-z]\w{3,31})(?:/(\d+))?(?:/(\d+))?", path)
+    if not m or m[1].lower() in ("login", "share", "proxy", "socks", "boost", "giftcode", "contact", "confirmphone"):
+        return None
+    post, thread = m[3] or m[2], m[2] if m[3] else None
+    return (f"tg://resolve?domain={m[1]}" + (f"&post={post}" if post else "")
+            + (f"&thread={thread}" if thread else "") + more)
+
+
+def youtube(u):
+    """What FreeTube has a page for; it takes the web address as it is."""
+    if u.hostname == "youtu.be":
+        ours = re.match(r"/[\w-]{11}", u.path)
+    elif re.fullmatch(r"((www|m)\.)?youtube(-nocookie)?\.com", u.hostname):
+        ours = (u.path == "/watch" and re.search(r"(^|&)v=", u.query)
+                or u.path == "/playlist" and re.search(r"(^|&)list=", u.query)
+                or u.path == "/results"
+                or re.match(r"/(@|(shorts|live|embed|channel|c|user|hashtag|post)/)[^/]", u.path))
+    else:
+        return None
+    return u.geturl() if ours else None
+
+
+def steam(u):
+    return f"steam://openurl/{u.geturl()}" if u.hostname in ("store.steampowered.com", "steamcommunity.com") else None
+
+
+def signal(u):
+    if (u.hostname == "signal.me" and re.match(r"(p|eu)/.", u.fragment)
+            or u.hostname == "signal.group" and u.fragment):
+        return f"sgnl://{u.hostname}/#{u.fragment}"
+    return None
+
+
+def claude(u):
+    """A chat or a project. The rest of claude.ai is a browser's: its logins
+    come back to the program that asked."""
+    uuid = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    if u.hostname == "claude.ai" and re.fullmatch(rf"/(chat|project)/{uuid}/?", u.path, re.I):
+        return f"claude://claude.ai{u.path.removesuffix('/')}"
+    return None
+
+
+# the scheme that tells which program it is: whatever is installed for it
+APPS = (("tg", telegram), ("freetube", youtube), ("steam", steam), ("sgnl", signal), ("claude", claude))
+
+
+# --- the choices -------------------------------------------------------------
+
+def choices(link):
+    """[(menu line, program, what it is given, a browser?)]"""
+    from gi.repository import Gio   # after the fork, and only when needed: 0.1 s
+    found = []
+    try:
+        u = urlsplit(link)
+        own = [(scheme, given) for scheme, takes in APPS if u.hostname and (given := takes(u))]
+    except ValueError:   # not an address after all: the browser may say why
+        own = []
+    for scheme, given in own:
+        if app := Gio.AppInfo.get_default_for_uri_scheme(scheme):
+            found.append((app, given, False))
+    last = STATE.read_text().strip() if STATE.exists() else ""
+    browsers = [a for a in Gio.AppInfo.get_all_for_type("x-scheme-handler/https") if a.get_id() != OURS]
+    browsers.sort(key=lambda a: a.get_id() != last)   # the others stay in the system's order
+    found += [(a, link, True) for a in browsers]
+    lines = {}
+    for app, given, browser in found:
+        line = f"{BROWSER if browser else APP}  {app.get_name()}"
+        if line in lines:   # Firefox twice: Ubuntu's snap and Mozilla's own
+            line += f" ({app.get_id().removesuffix('.desktop')})"
+        lines[line] = (app, given, browser)
+    return lines
+
+
+def pick(link):
+    lines = choices(link)
+    if not lines:
+        notify("No browser to open it in", link)
+        return None
+    if len(lines) == 1:
+        return next(iter(lines.values()))
+    try:
+        where = urlsplit(link).hostname or "link"
+    except ValueError:
+        where = "link"
+    where = where if len(where) <= 40 else "…" + where[-39:]   # the end tells whose it is
+    r = subprocess.run(["xm-dmenu", "-l", str(len(lines)), "-p", f"Open {where} in"],
+                       input="\n".join(lines), capture_output=True, text=True, check=False)
+    return lines.get(r.stdout.rstrip("\n"))
+
+
+def notify(title, body):
+    subprocess.run(["xm-notify", "-u", "normal", "open", f"{LOST}  {title}", body[:200]], check=False)
+
+
+# --- going there -------------------------------------------------------------
+
+def norm(name):
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def xprop(*args):
+    return subprocess.run(["xprop", *args], capture_output=True, text=True, errors="replace", check=False).stdout
+
+
+def windows(app):
+    """Its windows xmonad has, on every workspace, and the one you are in."""
+    program = app.get_id().removesuffix(".desktop")
+    names = {norm(n) for n in (app.get_startup_wm_class(), program, program.rsplit(".", 1)[-1],
+                               os.path.basename(app.get_executable() or ""), app.get_name())} - {""}
+    root = xprop("-root", "_NET_ACTIVE_WINDOW", "_NET_CLIENT_LIST").splitlines()
+    active, every = (re.findall(r"0x[0-9a-f]+", line) for line in (root + ["", ""])[:2])
+    its = []
+    for w in every:
+        named = re.findall(r'"([^"]*)"', xprop("-id", w, "WM_CLASS"))
+        if names & {norm(n) for c in named for n in (c, c.rsplit(".", 1)[-1])}:
+            its.append(w)
+    return its, active[0] if active else None
+
+
+def title(w):
+    return xprop("-id", w, "_NET_WM_NAME").strip()
+
+
+def launch(app, given):
+    if app.get_id() == "com.anthropic.Claude.desktop":   # with its white tray icon
+        subprocess.Popen(["xm-claude", given], start_new_session=True)
+        return
+    from gi.repository import Gio
+    app.launch_uris([given] if given else [], None)
+    if app.get_boolean("DBusActivatable"):   # asked over D-Bus: before this program ends
+        Gio.bus_get_sync(Gio.BusType.SESSION).flush_sync()
+
+
+def jump(w):
+    subprocess.run(["xm-popjump", w], check=False)
+
+
+def go(app, given):
+    """Hands the link over and goes to the window that got it. Closed, or in the
+    tray: its window opens, and xmonad goes there by itself. Several windows: a
+    browser takes the one used last, which only it knows, so the one whose title
+    changes; never to a private window on a guess, no link opens in those."""
+    its, active = windows(app)
+    titles = {w: title(w) for w in its}
+    public = [w for w in its if not titles[w].endswith('Private Browsing"')]
+    launch(app, given)
+    if not its or active in public:
+        return
+    if len(its) == 1 and public:
+        return jump(its[0])
+    end = time.monotonic() + WAIT
+    while time.monotonic() < end:
+        time.sleep(0.1)
+        now, active = windows(app)
+        if active in now and (active in public or active not in its):   # it came up itself, or in a new window
+            return
+        for w in public:
+            if title(w) != titles[w]:
+                return jump(w)
+    if public:
+        jump(public[0])
+
+
+def main():
+    link = sys.argv[1] if len(sys.argv) > 1 else ""
+    if len(sys.argv) > 2 or (link and not re.match(r"https?://", link, re.I)):
+        sys.exit("usage: xm-open [http(s)://LINK]")
+    # Whoever opened the link goes on at once: xdg-open waits for its program
+    # to end, and some programs stand still as long.
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    nothing = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(nothing, fd)
+    with open(RUN / "xm-open.lock", "w") as lock:   # two links at once: one menu, then the other
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        picked = pick(link)
+    if not picked:
+        return
+    app, given, browser = picked
+    if browser:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(app.get_id() + "\n")
+    try:
+        go(app, given)
+    except Exception as e:   # GLib's own error, or a program that is gone
+        notify(f"{app.get_name()} didn't start", str(e))
+
+
+if __name__ == "__main__":
+    main()

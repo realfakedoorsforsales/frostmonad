@@ -138,7 +138,8 @@ config/                    other programs' settings (-> ~/.config, ~)
   bash/history.bash        one history for every terminal, Ctrl+R (~/.bashrc loads it)
   terminator/              terminal colours: light, in the desktop's purples and colours
   autorandr/postswitch     after a monitor change: wallpaper, night light, bar, tray
-  applications/            Transmission's launcher, without the graphics card (it quit at start)
+  applications/            Transmission's launcher, without the graphics card (it quit at start);
+                           web links ask where to open, in this session only
   dbus-1/                  has Claude stay in the tray when its window closes
   autostart/               keeps picom out of GNOME
   gtk-3.0/  gtk-4.0/       theme, icons, cursor, font for GTK apps (Yaru-magenta)
@@ -306,6 +307,13 @@ there, a line from 7 on), layout, focused program.
   btop from the bar: once btop itself has drawn in its terminal, 4 s at most (it draws after
   0.05 s, or 1.5 s when it has to wake the NVIDIA card).
   Claude: plain frost until its page (or its "Couldn't connect") is there, 60 s at most: its window is
+- **A web link** clicked in any program asks where to open: your browsers, the one you picked
+  last on top. A link that belongs to a program you have offers that first: t.me Telegram,
+  YouTube FreeTube, Steam's shop and community Steam, signal.me and signal.group Signal, a
+  chat or project on claude.ai Claude. If what you pick is open you go to its window, on whatever
+  workspace it is; if not, it starts. Escape opens it nowhere, and with one browser and nothing
+  else to offer there is no menu. Links inside a browser stay there. Ubuntu's own session keeps
+  its default browser; a browser may say here that it isn't the default one: it isn't.
   empty for 1.2-5.5 s, longer on a weak connection.
   Left for another workspace while it opens, a window is still frosted when you come back in time.
   Frosted for 0.8 s, it shows the Haskell logo, its three colours lighting up in turn, with `λ> :load Claude`
@@ -386,7 +394,8 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-login-image` | the login screen's background (GDM): the wallpaper, blurred and darkened, in `/var/lib/xm-login/`; `xm-wallpaper` remakes it after every change and at login |
 | `xm-media` | media keys: play/pause, next, previous, with a pop-up |
 | `xm-dnd` | do not disturb (Alt+Shift+n, bell on the bar): dunst pause level 50; the lock uses 100 and puts it back |
-| `xm-popjump` | Alt+A: to the latest pop-up's program (its window, or Telegram / Claude / Transmission started again); dunst runs it for every pop-up to note which program it came from; the window zooms in as you land |
+| `xm-open` | this session's default browser: a menu of where a web link opens, the program it belongs to (`APPS` in it: a row for each) above the browsers, then to its window, or starts it; the browser picked last is in `~/.local/state/xm-open` |
+| `xm-popjump` | Alt+A: to the latest pop-up's program (its window, or Telegram / Claude / Transmission started again); dunst runs it for every pop-up to note which program it came from; the window zooms in as you land; `xm-popjump 0xWINDOW` goes to that one (`xm-open`) |
 | `xm-session` | session menu on the power key |
 | `xm-splash` | the welcome screen (started by `~/.xsessionrc` before xmonad; waits for xmonad, the wallpaper, picom, `xm-loading` and the programs xmonad starts on this display; `xm-splash pending` lists what is still missing; the bar, the tray and CopyQ start once it is gone: they wait for the lock it holds; its picture comes up out of X's black start in 0.3 s on the root window, before GTK loads, and stays the root background until the wallpaper comes, so neither the start nor picom's first frames are black) and the goodbye screen; the Haskell logo is drawn on the login screen's picture at login and undrawn before reboot or shut down runs (X stops ~25 ms into it, and the panel keeps the last frame until the power goes), or while log out closes the programs, a GHCi prompt under it saying which (`xm-logo`); both above every window (back on top the moment another shows), fading (drawn see-through, clear of frost.glsl's band). Before it, every window is asked to close and puffs (10 s at most; nothing is closed if logind would refuse the power off); under it, programs still quitting get 10 s, then a SIGTERM and 5 s more. Log out does that to all of the session's programs (then killed), then has xmonad exit, and GDM brings the login screen |
 | `xm-bar` | Alt+B: close / bring back the bar and tray; hides them during fullscreen video |
@@ -466,6 +475,7 @@ replaced by a stub that only records what would have run.
 | `test_workspace_zoom.py` | through a real picom in Xvfb: coming back to a workspace zooms its windows in, a new window doesn't; changing and resetting the layout zoom too, and the mark that asks for it goes after; a fullscreen video grows out of its tile and shrinks back, frosted meanwhile (never see-through, sharp again after), a tile changing size jumps at once, sharp, and any window resized keeps its opacity (hidden or frosted); Alt+Tab's window grows over a fullscreen video and shrinks away, never in the frost band |
 | `test_perf.py` | CPU budgets: the help window and net panel, the real ones (key repeats cheap and ignored, the next press closes without a flash, closing (key, Escape, click) fades them out in even steps below the frost band, a bar click closes the net panel and stops the root half, the open net panel under 4% with a busy fake feed), `xm-events` and `xm-xwatch` under 1% of a core (`xm-xwatch` not waking at all while nothing changes), `xm-loading` idle, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |
 
+| `test_open.py` | web links: which belong to a program and what it is given, the menu (last pick on top, only what is installed, Escape, two links at once), going to the window that got the link (another workspace, several windows, never a private one), `xdg-open` and GLib both asking after `install.sh`, Ubuntu's own session not |
 </details>
 
 ### Live checks on your real screen

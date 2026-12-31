@@ -1,0 +1,14 @@
+# This session's default browser: xm-open, which asks where a link opens.
+# xmonad-mimeapps.list, beside it, makes it that. No MimeType here: Ubuntu's own
+# session would then count it as a browser too.
+# install.sh writes your home for @HOME@: the full path, as what opens a link may
+# not look in ~/.local/bin, and no sh -c "...", as xdg-open can't read quotes.
+# Installed to ~/.local/share/applications/.
+[Desktop Entry]
+Name=Ask where to open
+Comment=Choose the browser or program a link opens in
+Exec=@HOME@/.local/bin/xm-open %u
+Icon=web-browser
+Terminal=false
+Type=Application
+NoDisplay=true

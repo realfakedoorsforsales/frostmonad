@@ -6,6 +6,15 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.21.0 — 2026-12-31
+
+- A web link clicked in any program asks where to open: your browsers, the one picked last on
+  top, and above them the program the link belongs to, if you have it (t.me: Telegram, YouTube:
+  FreeTube, Steam, Signal, a chat on claude.ai: Claude). Picked, you go to its window on whatever
+  workspace it is, or it starts. Only in this session: Ubuntu's own keeps its default browser.
+- A magnet link opened through `xdg-open` (a terminal, many programs) did nothing: it can't read
+  the quotes in Transmission's launcher. The launchers have the full path now.
+
 ## 1.20.1 — 2026-12-31
 
 - picom (frost, blur, shadows, fades) comes back by itself when it crashes, with a pop-up:

@@ -1,0 +1,7 @@
+# Web links ask where to open (xm-open) in the session called xmonad: its name in
+# front of this file's makes it count there alone, before ~/.config/mimeapps.list,
+# where Ubuntu's own session has your default browser.
+# Installed to ~/.config/.
+[Default Applications]
+x-scheme-handler/http=xm-open.desktop
+x-scheme-handler/https=xm-open.desktop

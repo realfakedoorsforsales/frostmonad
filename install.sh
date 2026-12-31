@@ -7,7 +7,9 @@
 #   config/terminator/config               -> ~/.config/terminator/ (colours: the desktop's)
 #   config/gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
 #   config/applications/*.desktop          -> ~/.local/share/applications/ (Transmission: without the
-#                                             graphics card, which its AppArmor profile refuses)
+#                                             graphics card, which its AppArmor profile refuses;
+#                                             xm-open: asks where a web link opens)
+#   config/applications/xmonad-mimeapps.list -> ~/.config/ (web links go to xm-open, in this session only)
 #   config/dbus-1/*.service                -> ~/.local/share/dbus-1/services/ (Claude stays in the tray)
 #   config/autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
 #   config/bash/history.bash               -> ~/.config/bash/ (loaded by a line added to ~/.bashrc)
@@ -206,6 +208,12 @@ make_yours() {
   # the night light's place
   sed -e "s/^lat=.*/lat=${LOCATION%:*}/" -e "s/^lon=.*/lon=${LOCATION#*:}/" \
     "$cfg/gammastep/config.ini" >"$made/config/gammastep/config.ini"
+
+  # launchers: programs by their full path, in your home
+  mkdir -p "$made/config/applications"
+  for f in "$cfg"/applications/*.desktop; do
+    sed "/^Exec=/s|@HOME@|$HOME|" "$f" >"$made/config/applications/${f##*/}"
+  done
 
   # Super+key programs, between the two marks in xmonad.hs
   for row in "${PROGRAMS[@]}"; do
@@ -496,7 +504,9 @@ copies() {
     "$(pick xmonad/xmonad.hs)" ~/.config/xmonad/xmonad.hs \
     "$src/xmonad/build" ~/.config/xmonad/build \
     "$(pick xmonad/xmobar)" ~/.config/xmobar \
-    "$cfg/applications/transmission-gtk.desktop" ~/.local/share/applications/transmission-gtk.desktop \
+    "$(pick config/applications/transmission-gtk.desktop)" ~/.local/share/applications/transmission-gtk.desktop \
+    "$(pick config/applications/xm-open.desktop)" ~/.local/share/applications/xm-open.desktop \
+    "$cfg/applications/xmonad-mimeapps.list" ~/.config/xmonad-mimeapps.list \
     "$cfg/dbus-1/org.kde.StatusNotifierWatcher.service" ~/.local/share/dbus-1/services/org.kde.StatusNotifierWatcher.service \
     "$cfg/autostart/picom.desktop" ~/.config/autostart/picom.desktop \
     "$cfg/gtk-3.0/settings.ini" ~/.config/gtk-3.0/settings.ini \
