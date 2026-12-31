@@ -90,6 +90,16 @@ class Scripts(unittest.TestCase):
         self.assertIn('config core.hooksPath hooks', text("install.sh"))
         self.assertTrue(os.access(REPO / "hooks/pre-push", os.X_OK))
 
+    def test_transmission_starts_without_the_graphics_card(self):
+        """Its AppArmor profile refuses it /dev/dri: with GTK's OpenGL it quit
+        before its window. Every way to start it, and still for torrents."""
+        launcher = text("config/applications/transmission-gtk.desktop")
+        execs = re.findall(r"(?m)^Exec=(.*)$", launcher)
+        self.assertEqual(len(execs), 3)
+        for line in execs:
+            self.assertTrue(line.startswith("env GDK_DISABLE=gl,vulkan transmission-gtk "), line)
+        self.assertRegex(launcher, r"(?m)^MimeType=application/x-bittorrent;x-scheme-handler/magnet;$")
+
     def test_install_sh_loads_amdgpu_in_the_initramfs(self):
         """Loaded only after the disk unlock, amdgpu once found the panel link
         dead: black screen. Ubuntu builds the initramfs with dracut, so it goes

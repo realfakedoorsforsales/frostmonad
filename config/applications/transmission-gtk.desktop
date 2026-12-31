@@ -1,0 +1,33 @@
+# Overrides /usr/share/applications/transmission-gtk.desktop: Ubuntu's, but
+# drawn without the graphics card. Its AppArmor profile refuses it /dev/dri
+# (abstractions/transmission-common), and on X11 that is where GTK's OpenGL
+# starts: the card the X server hands over is refused, the connection to X
+# breaks, and Transmission quits before its window, saying nothing ("Open
+# file" on a torrent in LibreWolf: nothing). Without Vulkan too: the one card
+# the profile leaves it is the NVIDIA one, which that could wake.
+# Installed to ~/.local/share/applications/.
+[Desktop Entry]
+Name=Transmission
+GenericName=BitTorrent Client
+Comment=Download and share files over BitTorrent
+Keywords=torrents;downloading;uploading;share;sharing;
+Exec=env GDK_DISABLE=gl,vulkan transmission-gtk %U
+Icon=transmission-gtk
+Terminal=false
+TryExec=transmission-gtk
+Type=Application
+StartupNotify=true
+StartupWMClass=com.transmissionbt.transmission
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;
+Categories=Network;FileTransfer;P2P;GTK;
+X-Ubuntu-Gettext-Domain=transmission
+X-AppInstall-Keywords=torrent
+Actions=Pause;Minimize;
+
+[Desktop Action Pause]
+Name=Start Transmission with All Torrents Paused
+Exec=env GDK_DISABLE=gl,vulkan transmission-gtk --paused
+
+[Desktop Action Minimize]
+Name=Start Transmission Minimized
+Exec=env GDK_DISABLE=gl,vulkan transmission-gtk --minimized

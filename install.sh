@@ -6,6 +6,8 @@
 #   config/dunst/ picom/ gammastep/        -> ~/.config/
 #   config/terminator/config               -> ~/.config/terminator/ (colours: the desktop's)
 #   config/gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
+#   config/applications/*.desktop          -> ~/.local/share/applications/ (Transmission: without the
+#                                             graphics card, which its AppArmor profile refuses)
 #   config/autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
 #   config/bash/history.bash               -> ~/.config/bash/ (loaded by a line added to ~/.bashrc)
 #   config/x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
@@ -93,6 +95,7 @@ packages=(
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
   udiskie                             # USB drives: auto-mount, eject from the tray
   mesa-va-drivers vainfo              # AMD hardware video decoding (VA-API), check tool
+  desktop-file-utils                  # which files the launchers in your home open (launcher_types)
   python3-pil                         # wallpaper fade, lock and login images (xm-wallpaper-fade, xm-lock-image, xm-login-image)
   xvfb shellcheck python3-pyflakes    # tests/run: a hidden X screen, script checks (bash, Python)
 )
@@ -487,6 +490,7 @@ copies() {
     "$(pick xmonad/xmonad.hs)" ~/.config/xmonad/xmonad.hs \
     "$src/xmonad/build" ~/.config/xmonad/build \
     "$(pick xmonad/xmobar)" ~/.config/xmobar \
+    "$cfg/applications/transmission-gtk.desktop" ~/.local/share/applications/transmission-gtk.desktop \
     "$cfg/autostart/picom.desktop" ~/.config/autostart/picom.desktop \
     "$cfg/gtk-3.0/settings.ini" ~/.config/gtk-3.0/settings.ini \
     "$cfg/gtk-4.0/settings.ini" ~/.config/gtk-4.0/settings.ini \
@@ -536,6 +540,16 @@ wanted() { # part
   [[ $1 == base ]] && return 0
   for p in "${EXTRAS[@]}" "${asked[@]}"; do [[ $p == "$1" ]] && return 0; done
   return 1
+}
+
+# A launcher in your home stands in for the system's of that name, file types
+# too, and those are read from this folder's cache alone: without it nothing
+# opened a torrent any more.
+launcher_types() {
+  local dir=~/.local/share/applications
+  [[ -d $dir ]] || return 0
+  update-desktop-database "$dir" || echo "!! update-desktop-database failed (package desktop-file-utils): torrents may open with nothing" >&2
+  if [[ $(ls -A "$dir") == mimeinfo.cache ]]; then rm -f "$dir/mimeinfo.cache"; fi   # ours was the only one
 }
 
 listed() { grep -qsxF -- "$1" "$manifest"; }
@@ -730,6 +744,7 @@ uninstall_home() {
       fi
     fi
     restore "$path"
+    if [[ $path == */share/applications/*.desktop ]]; then launcher_types; fi
     case ${path%/*} in
       ~|~/.config|~/.local/bin) ;;
       *) rmdir --ignore-fail-on-non-empty "${path%/*}" 2>/dev/null || true ;;
@@ -855,6 +870,7 @@ while IFS=$'\t' read -r from to; do
   mkdir -p "$(dirname "$to")"
   put "$from" "$to"
 done < <(copies)
+launcher_types
 # scripts this script put there before and the repo no longer has (xm-keys)
 while read -r path; do
   if [[ $path == "$HOME"/.local/bin/xm-* && ! -e $src/xmonad/bin/${path##*/} ]]; then

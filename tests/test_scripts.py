@@ -1718,6 +1718,7 @@ class InstallScript(InstallBase):
         "config/gtk-3.0/settings.ini": ".config/gtk-3.0/settings.ini",
         "config/gtk-4.0/settings.ini": ".config/gtk-4.0/settings.ini",
         "config/autorandr/postswitch": ".config/autorandr/postswitch",
+        "config/applications/transmission-gtk.desktop": ".local/share/applications/transmission-gtk.desktop",
         "config/autostart/picom.desktop": ".config/autostart/picom.desktop",
         "config/xdg-desktop-portal/xmonad-portals.conf": ".config/xdg-desktop-portal/xmonad-portals.conf",
         "config/bash/history.bash": ".config/bash/history.bash",
@@ -1737,6 +1738,14 @@ class InstallScript(InstallBase):
         self.assertFalse((self.sb.home / ".config/xmonad/bin").exists(), "the scripts went into xmonad's folder")
         self.assertFalse((self.sb.home / ".config/xmonad/xmobar").exists())
         self.assertIn("xmonad --recompile", self.sb.calls())
+
+    def test_torrents_open_with_its_transmission_launcher(self):
+        """A launcher in your home hides the system's, file types too, till the
+        folder's cache knows it: torrents opened with nothing at all."""
+        self.install()
+        cache = (self.sb.home / ".local/share/applications/mimeinfo.cache").read_text()
+        for kind in ("application/x-bittorrent", "x-scheme-handler/magnet"):
+            self.assertRegex(cache, rf"(?m)^{kind}=transmission-gtk\.desktop;$")
 
     def test_your_own_different_file_is_kept_beside_it(self):
         mine = self.sb.home / ".config/dunst"

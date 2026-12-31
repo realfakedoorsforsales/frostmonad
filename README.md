@@ -137,6 +137,7 @@ config/                    other programs' settings (-> ~/.config, ~)
   bash/history.bash        one history for every terminal, Ctrl+R (~/.bashrc loads it)
   terminator/              terminal colours: light, in the desktop's purples and colours
   autorandr/postswitch     after a monitor change: wallpaper, night light, bar, tray
+  applications/            Transmission's launcher, without the graphics card (it quit at start)
   autostart/               keeps picom out of GNOME
   gtk-3.0/  gtk-4.0/       theme, icons, cursor, font for GTK apps (Yaru-magenta)
   xdg-desktop-portal/      GTK portal for the xmonad session (snap apps need it)
