@@ -1,4 +1,4 @@
-# frostmonad
+<h1><img src="docs/logo/banner.svg" alt="frostmonad" width="560"></h1>
 
 **A light, frosted-glass XMonad desktop for Ubuntu.**
 
@@ -155,6 +155,7 @@ config/                    other programs' settings (-> ~/.config, ~)
     apparmor/              optional: a torrent opens in the Transmission that is running
     dracut/                optional: amdgpu from boot on; the keyboard light on at the disk password
     gdm/                   optional: the login screen: blurred wallpaper, ink-splash Ubuntu logo, the desktop's accent, 24 h clock
+docs/                      the README's pictures; logo/: the logo, and which file to use
 tests/                     tests/run, and shoot_*.py (make the pictures and the film in docs/)
 hooks/pre-push             runs the tests before every push
 .github/                   on GitHub: tests for every push and pull request; a tag vX.Y.Z becomes a release

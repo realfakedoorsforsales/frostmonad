@@ -6,6 +6,11 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.25.1 — 2027-01-01
+
+- A logo: a snowflake whose six arms are each `>>=` (`docs/logo/`). It stands at the top of the README;
+  on the desktop the sign stays the Haskell logo.
+
 ## 1.25.0 — 2027-01-01
 
 - Programs of your own start at login: `STARTUP` in `config/settings`. They wait for the welcome
