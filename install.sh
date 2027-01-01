@@ -109,6 +109,7 @@ packages=(
 # --- what is yours: config/settings -----------------------------------------
 
 LAYOUTS='' LAYOUT_VARIANTS='' XKB_OPTIONS='' LOCATION='' THEME=purple PROGRAMS=() EXTRAS=()
+STARTUP=()                                   # settings from before 1.25.0 don't have it
 
 theme=()   # its four colours
 
@@ -174,7 +175,7 @@ trap '[[ -z $made ]] || rm -rf "$made"' EXIT
 pick() { if [[ -e $made/$1 ]]; then echo "$made/$1"; else echo "$src/$1"; fi; }
 
 make_yours() {
-  local f i layout variant kbd='' seen=' ' rows='' row key name cmd used=' ' sep='[' bat bats xmobarrc
+  local f i layout variant kbd='' seen=' ' rows='' logins='' row key name cmd used=' ' sep='[' bat bats xmobarrc
   local -a layouts variants
   made=$(mktemp -d)
   mkdir -p "$made"/xmonad "$made"/config/{gammastep,system/xorg.conf.d}
@@ -230,10 +231,21 @@ make_yours() {
     fi
   done
   [[ -n $rows ]] || bad "PROGRAMS needs at least one program"
-  ROWS=$rows awk '
-    /^ *-- end of programs$/ { skip = 0 }
+
+  # programs started at login, between the two marks in its startup hook
+  for cmd in "${STARTUP[@]}"; do
+    [[ $cmd =~ ^[^\ \"\\][^\"\\]*$ && $cmd != *$'\n'* ]] ||
+      bad "STARTUP: \"$cmd\" isn't a command, like \"nm-applet\" (no \" or \\ in it)"
+    printf -v row '  spawnOnce (afterWelcome ++ "sleep 2; %s")\n' "$cmd"
+    logins+=$row
+    f=${cmd%% *}
+    command -v "${f/#\~\//$HOME/}" >/dev/null || missing_programs+=("At login: $f isn't installed")
+  done
+  ROWS=$rows LOGINS=$logins awk '
+    /^ *-- end of (programs|at login)$/ { skip = 0 }
     !skip { print }
-    /^ *-- programs: install.sh/ { printf "%s", ENVIRON["ROWS"]; skip = 1 }' \
+    /^ *-- programs: install.sh/ { printf "%s", ENVIRON["ROWS"]; skip = 1 }
+    /^ *-- at login: install.sh/ { printf "%s", ENVIRON["LOGINS"]; skip = 1 }' \
     "$src/xmonad/xmonad.hs" >"$made/xmonad/xmonad.hs"
 
   paint
@@ -970,7 +982,7 @@ if ! have_font; then
   echo '!! The font "JetBrainsMono Nerd Font" is missing: the icons on the bar and in the pop-ups'
   echo '   would be empty boxes. ./install.sh --font gets it (6 MB, from its GitHub releases).'
 fi
-for p in "${missing_programs[@]}"; do echo "!! $p: install it, or change PROGRAMS in config/settings"; done
+for p in "${missing_programs[@]}"; do echo "!! $p: install it, or change it in config/settings"; done
 
 echo ":: compiling xmonad"
 if xmonad --recompile; then

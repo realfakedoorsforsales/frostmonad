@@ -6,6 +6,11 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.25.0 — 2027-01-01
+
+- Programs of your own start at login: `STARTUP` in `config/settings`. They wait for the welcome
+  screen and the tray, so an icon finds its place. This session doesn't read `~/.config/autostart`.
+
 ## 1.23.0 — 2026-12-31
 
 - A click on the bar's λ opens the drivers' panel, and closes it: since 1.22.0 it did nothing.

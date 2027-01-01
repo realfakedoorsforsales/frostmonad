@@ -2058,10 +2058,35 @@ class InstallSettings(InstallBase):
         self.settings(PROGRAMS='("w | Browser | no-such-browser")')
         self.assertIn("Super+W (Browser): no-such-browser isn't installed", self.install())
 
+    def test_programs_at_login(self):
+        """STARTUP: in the startup hook, after the tray, and the real compiler reads it."""
+        hs = self.sb.home / ".config/xmonad/xmonad.hs"
+        self.install()      # settings from before there was STARTUP
+        self.assertRegex(hs.read_text(), r"-- at login: install.sh.*\n  -- end of at login\n")
+        tray = self.sb.home / "apps/my-tray"
+        tray.parent.mkdir()
+        tray.write_text("#!/bin/sh\n")
+        tray.chmod(0o755)
+        self.settings(STARTUP="""("~/apps/my-tray" 'sh -c "true"')""")
+        self.assertEqual(self.script("--no-apt").returncode, 1, "a quote would end the Haskell string")
+        self.settings(STARTUP="""("~/apps/my-tray" "sh -c 'sleep 1; true'" "no-such-icon --now")""")
+        out = self.install()
+        self.assertIn("At login: no-such-icon isn't installed", out)
+        self.assertNotIn("my-tray isn't installed", out)
+        src = hs.read_text()
+        for cmd in ("~/apps/my-tray", "sh -c 'sleep 1; true'", "no-such-icon --now"):
+            self.assertIn(f'\n  spawnOnce (afterWelcome ++ "sleep 2; {cmd}")\n', src)
+        self.assertLess(src.index('spawn "xm-tray"'), src.index("my-tray"))
+        self.assertIn('("M4-t", run "Telegram"', src)
+        if os.access("/usr/bin/ghc", os.X_OK):
+            r = subprocess.run(["/usr/bin/ghc", "-fno-code", "-v0", str(hs)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_a_mistake_installs_nothing(self):
         for wrong in ({"LAYOUTS": "'us de'"}, {"LOCATION": "Warsaw"}, {"EXTRAS": "(amd64)"},
                       {"PROGRAMS": "()"}, {"PROGRAMS": '("s | Shop | sh")'}, {"PROGRAMS": '("w | Browser")'},
-                      {"PROGRAMS": '("w | A | sh" "w | B | sh")'}, {"XKB_OPTIONS": "'a/b'"}):
+                      {"PROGRAMS": '("w | A | sh" "w | B | sh")'}, {"XKB_OPTIONS": "'a/b'"},
+                      {"STARTUP": '("")'}, {"STARTUP": "('a\\b')"}):
             with self.subTest(wrong=wrong):
                 self.settings(**wrong)
                 r = self.script("--no-apt")

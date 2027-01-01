@@ -799,6 +799,8 @@ myStartupHook = do
   spawnOnce (afterWelcome ++ "sleep 2; copyq")   -- after the tray: its icon doesn't come to a later one
   -- USB drives: mount on plug-in with a pop-up; the bar's folder has the menu
   spawnOnce "udiskie --automount --notify --no-tray"
+  -- at login: install.sh puts yours here (STARTUP in config/settings), after the tray, as CopyQ
+  -- end of at login
 
 ------------------------------------------------------------------------
 -- xmobar: workspaces, layout and window title on the left

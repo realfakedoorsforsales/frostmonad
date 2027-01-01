@@ -69,6 +69,7 @@ Ubuntu's own session stays beside it, behind the gear on the login screen.
 - **Your answers** are in `config/settings`, a short file with comments. Change it and run
   `./install.sh` again, or have the questions again with `./install.sh --setup`. Colours are
   easier to pick with Alt+Ctrl+T.
+- **Programs at login** go in `STARTUP` there: this session doesn't read `~/.config/autostart`.
 - **The icon font** (*JetBrainsMono Nerd Font*, 6 MB) comes from its own GitHub releases and is
   checked against a known checksum. Later: `./install.sh --font`.
 - **Five photos** by [Wolfgang Hasselmann](https://unsplash.com/@wolfgang_hasselmann) go into

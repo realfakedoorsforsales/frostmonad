@@ -33,6 +33,12 @@ PROGRAMS=(
   # "c | Claude   | xm-claude"
 )
 
+# Programs started at login, each a command without " or \. For icons in the
+# tray: this session doesn't read ~/.config/autostart, as Ubuntu's own does.
+STARTUP=(
+  # "nm-applet"
+)
+
 # Parts that change the system beyond this desktop. None by default; each also
 # has an option (--amd) that adds it for one run of install.sh.
 #   amd            load the amdgpu driver at boot, before the disk password
