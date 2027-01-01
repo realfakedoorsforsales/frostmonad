@@ -7,6 +7,8 @@
 # in ~/.cache/xm-tests/passed): only test_static.py, which reads them, ~10 s.
 # A line in the changelog took the ~3 min of all.
 # Skip once: git push --no-verify
+# A remote can refuse a commit, and with it all that is built on it:
+#   git config --add remote.NAME.refuse COMMIT
 set -euo pipefail
 
 top=$(git rev-parse --show-toplevel)
@@ -20,6 +22,22 @@ while read -r _ sha _ _; do
   [[ $sha == "$zero" ]] && continue   # deleting a remote branch: nothing to test
   sha=$(git rev-parse --verify -q "$sha^{commit}") || continue   # a tag on no commit
   [[ " ${shas[*]} " == *" $sha "* ]] || shas+=("$sha")
+done
+
+# What this remote refuses. By its address too: git push URL gives no name.
+# A commit git can't find here stops the push as well (only 1 means "not in it").
+for remote in $(git remote); do
+  [[ $remote == "${1:-}" || $(git remote get-url --push "$remote") == "${2:-}" ]] || continue
+  for refused in $(git config --get-all "remote.$remote.refuse"); do
+    for sha in "${shas[@]}"; do
+      found=0
+      git merge-base --is-ancestor "$refused" "$sha" 2>/dev/null || found=$?
+      if ((found != 1)); then
+        echo "pre-push: $remote refuses $refused, and $(git log -1 --format='%h %s' "$sha") has it in its history: push stopped" >&2
+        exit 1
+      fi
+    done
+  done
 done
 
 tree=

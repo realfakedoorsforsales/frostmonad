@@ -421,13 +421,13 @@ class PrePush(unittest.TestCase):
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
-    def push(self, *refs):
+    def push(self, *refs, to=("origin", "url")):
         """The hook, pushing these; what tests/run was called with."""
         (self.d / "cache").mkdir(exist_ok=True)
         self.log.write_text("")
         refs = refs or ("heads/" + self.git("branch", "--show-current"),)
         stdin = "".join(f"refs/{r} {self.git('rev-parse', r)} refs/{r} {'0' * 40}\n" for r in refs)
-        r = subprocess.run([str(REPO / "hooks/pre-push"), "origin", "url"], cwd=self.d, input=stdin,
+        r = subprocess.run([str(REPO / "hooks/pre-push"), *to], cwd=self.d, input=stdin,
                            env={**os.environ, "XDG_CACHE_HOME": str(self.d / "cache")},
                            capture_output=True, text=True, timeout=60)
         self.stopped = r.returncode != 0
@@ -463,6 +463,37 @@ class PrePush(unittest.TestCase):
         self.assertTrue(self.stopped)
         docs = self.commit("docs", **{"README.md": "a line"})
         self.assertEqual(self.push(), [f"{docs} -v"])
+        self.assertTrue(self.stopped)
+
+    def test_a_remote_refuses_a_commit_and_what_is_built_on_it(self):
+        """remote.NAME.refuse: by the remote's name, its address, a tag, a merge."""
+        self.git("remote", "add", "mirror", "mirror-url")
+        self.git("remote", "add", "home", "home-url")
+        main, mirror = self.git("branch", "--show-current"), ("mirror", "mirror-url")
+        refused = self.commit("not for the mirror", a="x")
+        self.git("config", "--add", "remote.mirror.refuse", refused)
+        later = self.commit("built on it", b="x")
+        self.git("tag", "-a", "v1", "-m", "v1")
+        for what in ({"to": mirror}, {"to": ("mirror-url", "mirror-url")}):
+            with self.subTest(what):
+                self.assertEqual(self.push(**what), [], "tested what it refuses anyway")
+                self.assertTrue(self.stopped)
+        self.push("tags/v1", to=mirror)
+        self.assertTrue(self.stopped)
+        self.assertEqual(self.push(to=("home", "home-url")), [f"{later} -v"])
+        self.assertFalse(self.stopped, "another remote takes it")
+        self.git("switch", "-qc", "side", self.head)
+        side = self.commit("for both", c="x")
+        self.assertEqual(self.push(to=mirror), [f"{side} -v"])
+        self.assertFalse(self.stopped)
+        self.git("merge", "-q", "--no-edit", main)
+        self.push(to=mirror)
+        self.assertTrue(self.stopped, "merged the wrong way round")
+
+    def test_a_refused_commit_git_cannot_find_stops_the_push(self):
+        self.git("remote", "add", "mirror", "mirror-url")
+        self.git("config", "remote.mirror.refuse", "f" * 40)
+        self.assertEqual(self.push(to=("mirror", "mirror-url")), [])
         self.assertTrue(self.stopped)
 
 
