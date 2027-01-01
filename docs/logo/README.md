@@ -21,13 +21,14 @@ the Haskell logo with its prompt (`xmonad/bin/xm-logo`).
 |---|---|
 | `banner.svg` | the top of the README: on its own dark pane, so it reads on light and dark pages alike |
 | `avatar.png`, `avatar.svg` | profile pictures, square |
+| `social-preview.png`, `.svg` | GitHub's social preview, the picture a shared link shows, 1280×640 |
 | `logo-on-light.svg`, `.png` | symbol and name on light backgrounds |
 | `logo-on-dark.svg`, `.png` | the same on dark backgrounds |
 | `symbol-on-light.svg`, `symbol-on-dark.svg` | the symbol alone, from 48 pixels |
 | `symbol-small-on-light.svg`, `symbol-small-on-dark.svg` | the symbol below 48 pixels: one `>` an arm, and its `=` closed up |
 | `symbol-one-colour.svg` | stamps, engraving, stickers |
 
-Use SVG wherever possible. The backgrounds are transparent, except the banner's and the avatar's.
+Use SVG wherever possible. The backgrounds are transparent, except the banner's, the avatar's and the social preview's.
 
 ## Colours
 
