@@ -1,0 +1,110 @@
+#!/bin/bash
+# A throwaway Ubuntu: a virtual machine from a saved image, in a window. What
+# changes in it is gone as it closes, so anything can be tried there.
+#   xm-vm [NAME]           opens it (Alt+Ctrl+V); open already: goes to its window.
+#                          With several images and no NAME: a menu
+#   xm-vm change NAME      opens the image itself: what changes in it stays.
+#                          Shut it down from inside; its window doesn't close it
+#   xm-vm new NAME ISO     a new image (up to 40 GB, as it fills), and the
+#                          installer on that ISO in it
+#   xm-vm list             the images
+# Images are ~/.local/share/xm-vm/NAME.qcow2, or links to where they are. None
+# comes with this desktop, and none is ever deleted from here.
+# The window's keys are still yours; Ctrl+Alt+G gives the machine all of them.
+set -euo pipefail
+shopt -s nullglob
+images=${XDG_DATA_HOME:-$HOME/.local/share}/xm-vm
+run=${XDG_RUNTIME_DIR:-/tmp}
+ICON=$'\U000F0322'
+want_mb=4096 least_mb=2048
+
+say() { xm-notify -u "$1" vm "$ICON  $2" "${3:-}"; }
+stop() { say normal "$1" "${2:-}"; echo "xm-vm: $1${2:+: $2}" >&2; exit 1; }
+
+image() { # name
+  local f=$images/$1.qcow2
+  [[ -e $f ]] || stop "No image called $1" "xm-vm list shows those there are"
+  realpath "$f"     # an image on top of another looks for that one beside itself
+}
+
+names() {
+  local f
+  for f in "$images"/*.qcow2; do f=${f##*/}; echo "${f%.qcow2}"; done
+}
+
+# Half of what is free at most, so the rest of the desktop keeps going
+memory() {
+  local free
+  free=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' "${XM_PROC:-/proc}/meminfo")
+  if ((free / 2 >= want_mb)); then echo "$want_mb"
+  elif ((free / 2 >= least_mb)); then echo $((free / 2))
+  elif ((free >= least_mb + 1024)); then echo "$least_mb"
+  else stop "Not enough memory free" "$((free / 1024)) GB, and it takes $((least_mb / 1024 + 1)) GB: close something"; fi
+}
+
+# name, title, more arguments for QEMU. Its exit code; what it said is in $said
+machine() {
+  local name=$1 title=$2 mb cpus
+  shift 2
+  mb=$(memory) || exit 1       # it has said why
+  cpus=$(nproc) cpus=$((cpus / 2 > 0 ? cpus / 2 : 1))
+  said=$(TMPDIR=/var/tmp qemu-system-x86_64 -name "$title" -accel kvm -accel tcg -cpu max -smp "$cpus" -m "$mb" \
+    -device virtio-vga -device virtio-tablet-pci -nic user,model=virtio-net-pci "$@" 2>&1 >/dev/null)
+}
+
+command -v qemu-system-x86_64 >/dev/null || stop "QEMU isn't installed" "sudo apt install qemu-system-x86 qemu-system-gui qemu-utils"
+
+case ${1:-} in
+  list)
+    for n in $(names); do printf '%-16s %s\n' "$n" "$(realpath "$images/$n.qcow2")"; done
+    [[ -n $(names) ]] || echo "none yet: xm-vm new NAME ISO"
+    exit ;;
+  new)
+    (($# == 3)) || { echo "usage: xm-vm new NAME ISO" >&2; exit 2; }
+    [[ $2 =~ ^[A-Za-z0-9._-]+$ ]] || stop "$2 is no name for an image" "letters, digits, dots and dashes"
+    [[ -r $3 ]] || stop "No such file" "$3"
+    [[ ! -e $images/$2.qcow2 ]] || stop "There is an image called $2 already" "xm-vm change $2 opens it"
+    mkdir -p "$images"
+    qemu-img create -q -f qcow2 "$images/$2.qcow2" 40G
+    say low "New machine: $2" "Install it, then shut it down from inside"
+    rc=0
+    machine "$2" "New $2" -display gtk,zoom-to-fit=on,window-close=off -drive "file=$images/$2.qcow2,if=virtio,format=qcow2" -cdrom "$3" -boot once=d || rc=$?
+    ((rc == 0)) || stop "$2 didn't run" "${said##*$'\n'}"
+    exit ;;
+  change)
+    (($# == 2)) || { echo "usage: xm-vm change NAME" >&2; exit 2; }
+    disk=$(image "$2")
+    say low "$2, to keep" "What changes in it stays. Shut it down from inside"
+    rc=0
+    machine "$2" "$2, to keep" -display gtk,zoom-to-fit=on,window-close=off -drive "file=$disk,if=virtio,format=qcow2" || rc=$?
+    ((rc == 0)) || stop "$2 didn't run" "${said##*$'\n'}"
+    say low "$2 is saved"
+    exit ;;
+  -*) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0" >&2; exit 2 ;;
+esac
+
+name=${1:-}
+# One at a time: the key again goes to its window
+exec 9>"$run/xm-vm.lock"
+if ! flock -n 9; then
+  id=$(xdotool search --name '^QEMU \(Throwaway ' 2>/dev/null | tail -n 1) || id=
+  [[ -n $id ]] && xdotool windowactivate "$id" 2>/dev/null
+  exit 0
+fi
+if [[ -z $name ]]; then
+  mapfile -t all < <(names)
+  case ${#all[@]} in
+    0) stop "No image for a virtual machine yet" "xm-vm new NAME ISO installs one from Ubuntu's ISO" ;;
+    1) name=${all[0]} ;;
+    *) name=$(printf '%s\n' "${all[@]}" | xm-dmenu -l 9 -p "Throwaway") || exit 0
+       [[ -n $name ]] || exit 0 ;;
+  esac
+fi
+disk=$(image "$name")
+say low "Throwaway $name" "What changes in it is gone as its window closes"
+rc=0
+# -snapshot: what it writes goes into a file in /var/tmp that has no name from
+# the start, so nothing of it is left, whatever happens
+machine "$name" "Throwaway $name" -snapshot -display gtk,zoom-to-fit=on,window-close=on -drive "file=$disk,if=virtio,format=qcow2" 9>&- || rc=$?
+((rc == 0)) || stop "$name didn't run" "${said##*$'\n'}"
+say low "Throwaway $name closed" "Nothing of it was kept"

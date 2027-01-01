@@ -25,7 +25,7 @@ It began as one person's setup for one laptop: use it whole, or borrow what you 
 | **Keyboard** | the shortcuts are laid out for US and UK keyboards: where ``[ ] ; ' / ` `` need Shift or AltGr (German, French…) some are awkward; they are all in `xmonad.hs` |
 | **Not Wayland** | xmonad needs X11. Ubuntu's own session no longer uses it, but still packages it; should Ubuntu drop X11, this ends there |
 
-[Install](#install) · [Keys](#keys) · [Bar](#bar) · [Windows](#windows) ·
+[Install](#install) · [Keys](#keys) · [Bar](#bar) · [Windows](#windows) · [Trying things](#trying-things) ·
 [Bash history](#bash-history) · [Scripts](#scripts) · [Tests](#tests) · [First session](#first-session-checks)
 
 The version is in [`VERSION`](VERSION) (also a git tag, `vX.Y.Z`); what each one
@@ -208,6 +208,7 @@ DNS lookups as they happen, and the ports open to the outside.
   "Read what changed", or a click on a driver, shows the changelogs in the panel itself, the
   newer or recommended version's too; Escape goes back. A minute after login a pop-up says if
   there is a problem that wasn't there before.
+- **Alt+Ctrl+V** opens a throwaway Ubuntu in a window ([Trying things](#trying-things)); again, it goes there.
 - **Alt+Shift+A** keeps the screen awake: no dimming or locking until you press it again
   or the session ends (Alt+L still locks).
 - **Alt+L** locks the screen. When xss-lock is running it asks logind to lock and
@@ -366,6 +367,54 @@ there, a line from 7 on), layout, focused program.
   (Ctrl+C there stops the running command). The clipboard survives closing the app
   you copied from (CopyQ puts the last item back).
 
+## Trying things
+
+**A throwaway Ubuntu** (Alt+Ctrl+V) is a virtual machine in a window. What changes in it is gone as the window
+closes; the image it starts from is never written to. It takes QEMU and an image, `NAME.qcow2` in
+`~/.local/share/xm-vm` (or a link there). To install one from Ubuntu's ISO:
+
+```bash
+sudo apt install qemu-system-x86 qemu-system-gui qemu-utils
+```
+
+```bash
+xm-vm new ubuntu ~/Downloads/ubuntu-26.04-desktop-amd64.iso
+```
+
+`xm-vm change ubuntu` opens the image itself, to update it. The machine gets half of the free memory, 4 GB at most.
+Ctrl+Alt+G in its window gives it all the keys, xmonad's too, and takes them back.
+
+**A backup** is optional, and off until you name folders for it. Then it goes onto a USB drive each time you plug
+that in: the folders, `/etc`, and the list of installed packages with their versions. It is encrypted, and after the
+first time only what changed is written ([restic](https://restic.net)). To turn it on, put the folders in `BACKUP` in
+`config/settings` (`~` is all of your home; `BACKUP_SKIP` leaves out caches and the like), then:
+
+```bash
+sudo apt install restic
+```
+
+```bash
+./install.sh --no-apt
+```
+
+Log out and in, so that drives are watched for. Once, with the drive in:
+
+```bash
+xm-backup setup
+```
+
+- **Write the password down somewhere else.** Without it nobody can open the backup, you included.
+- **To turn it off,** empty `BACKUP` again and run `./install.sh --no-apt`. What was saved stays on the drive, and still opens.
+- **To get something back:** `xm-backup open` shows the saved files in Files, a folder for each day.
+- **After a driver went wrong:** `system/packages.txt` in there (under `~/.local/state/xm-backup`) has the versions from
+  before. It brings files back, not a whole system.
+- **Nothing old is deleted by itself.** When the drive fills up, this keeps one a day for two weeks, one a week for two
+  months and one a month for a year, and deletes the others for good (`DRIVE`: where it is mounted):
+
+```bash
+restic -r DRIVE/frostmonad-backup --password-file ~/.local/share/xm-backup/password forget --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune
+```
+
 ## Bash history
 
 Every terminal writes to one history, `~/.local/state/bash/history`: each command as
@@ -421,6 +470,9 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-transmission` | starts Transmission without the graphics card, or brings its window back; `--icon` (started by xmonad with its window) is its tray icon, which Ubuntu's build lacks, and marks the window so that Alt+Shift+C only hides it |
 | `xm-nvrun` | run a program on the NVIDIA card (`xm-nvrun PROGRAM`) |
 | `xm-wifi-agent` | Wi-Fi password agent for NetworkManager (zenity dialog, no icon) |
+| `xm-hold` | runs something that closing the lid shouldn't cut short: until it ends the lid locks the screen and doesn't suspend (a logind inhibitor for the lid alone; Suspend in the session menu still does) |
+| `xm-vm` | the throwaway Ubuntu ([Trying things](#trying-things)); `xm-vm change NAME` to keep what you do, `xm-vm new NAME ISO`, `xm-vm list` |
+| `xm-backup` | the backup onto a USB drive ([Trying things](#trying-things)): `setup`, `open`, `close`; alone, backs up now. Off without `BACKUP` in `config/settings`; with it udiskie tells it of each drive, no polling |
 | `xm-usb`, `xm-usb-menu` | folder on the bar while a USB drive, memory card, phone or camera is in (bash answers "none" and "a phone" without starting Python), a pop-up as a phone comes or goes; open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off; the bar reads a cache that `xm-events` refreshes on every change (at most 30 s old) |
 | `xm-wallpaper`, `xm-wallpaper-fade` | feh + nsxiv: pick (m to mark, q to apply), next / prev, random, restore at login; changes crossfade; images in `~/Pictures/Wallpapers`; the red tree until you pick one |

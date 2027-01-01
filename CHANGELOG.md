@@ -6,6 +6,17 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.26.0 — 2027-01-01
+
+For trying things out without harm to this computer.
+
+- **Alt+Ctrl+V**: a throwaway Ubuntu, a virtual machine from a saved image; what changes in it is gone as
+  its window closes (`xm-vm`).
+- Optional, off: a backup onto a USB drive each time it is plugged in, of the folders in `BACKUP` in
+  `config/settings`, `/etc` and the list of installed packages; encrypted, only what changed (restic, `xm-backup`).
+- Closing the lid doesn't suspend during a backup: it locks the screen, and the laptop suspends after it
+  (`xm-hold`, which runs anything else that way too).
+
 ## 1.25.1 — 2027-01-01
 
 - A logo: a snowflake whose six arms are each `>>=` (`docs/logo/`). It stands at the top of the README;

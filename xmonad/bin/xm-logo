@@ -68,6 +68,7 @@ NAMES = {
     "librewolf": "LibreWolf",
     "freetube": "FreeTube",
     "telegramdesktop": "Telegram",
+    "qemu-system-x86_64": "Ubuntu",
     "xdg-desktop-portal-gtk": "Files",   # its file chooser
 }
 NAME_MAX = 18       # letters: the logo grows with them

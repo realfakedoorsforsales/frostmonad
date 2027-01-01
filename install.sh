@@ -17,6 +17,7 @@
 #   config/x11/xsessionrc                  -> ~/.xsessionrc (names the session "xmonad")
 #   config/x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
 #   config/xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
+#   (BACKUP, BACKUP_SKIP in config/settings -> ~/.config/xm-backup/, for xm-backup)
 #   config/wallpapers/*.jpg                -> ~/Pictures/Wallpapers/ (only new ones: yours, and what you
 #                                             deleted, stay as they are)
 #   (unpainted copies of what has colours  -> ~/.local/share/xm-theme/, for the theme panel)
@@ -110,6 +111,8 @@ packages=(
 
 LAYOUTS='' LAYOUT_VARIANTS='' XKB_OPTIONS='' LOCATION='' THEME=purple PROGRAMS=() EXTRAS=()
 STARTUP=()                                   # settings from before 1.25.0 don't have it
+BACKUP=()                                    # nor these, before 1.26.0. Empty: no backup
+mapfile -t BACKUP_SKIP < <(sed "/^#/d; s|^~|$HOME|" "$cfg/xm-backup/skip")
 
 theme=()   # its four colours
 
@@ -132,6 +135,12 @@ settings() {
   [[ -n $LOCATION ]] || LOCATION=$(timezone_place)
   [[ $LOCATION =~ $place_like ]] || bad "LOCATION=$LOCATION isn't like 52.2:21.0"
   read_theme
+  for e in "${BACKUP[@]}"; do
+    [[ $e == /* && $e != *$'\n'* ]] || bad "BACKUP: $e isn't a folder's whole path, like ~/Documents"
+  done
+  for e in "${BACKUP_SKIP[@]}"; do
+    [[ -n $e && $e != "#"* && $e != *$'\n'* ]] || bad "BACKUP_SKIP: \"$e\" is no folder or name to leave out"
+  done
   for e in "${EXTRAS[@]}"; do
     [[ $e =~ ^(amd|kbd-light|login-screen|net-panel|battery-off|torrents)$ ]] || bad "EXTRAS has no part called $e"
   done
@@ -247,6 +256,22 @@ make_yours() {
     /^ *-- programs: install.sh/ { printf "%s", ENVIRON["ROWS"]; skip = 1 }
     /^ *-- at login: install.sh/ { printf "%s", ENVIRON["LOGINS"]; skip = 1 }' \
     "$src/xmonad/xmonad.hs" >"$made/xmonad/xmonad.hs"
+
+  # the backup, off without BACKUP: which folders, what in them not, and who
+  # tells it that its drive is in
+  mkdir -p "$made/config/xm-backup"
+  if ((${#BACKUP[@]})); then
+    sed -i "s/^\(  spawnOnce \"udiskie .*\)\"\$/\1 --event-hook 'xm-backup plugged {event} {id_uuid}'\"/" "$made/xmonad/xmonad.hs"
+    command -v restic >/dev/null || missing_programs+=("The backup (BACKUP): restic isn't installed")
+  fi
+  {
+    grep '^#' "$cfg/xm-backup/folders"
+    if ((${#BACKUP[@]})); then printf '%s\n' "${BACKUP[@]}"; fi
+  } >"$made/config/xm-backup/folders"
+  {
+    grep '^#' "$cfg/xm-backup/skip"
+    if ((${#BACKUP_SKIP[@]})); then printf '%s\n' "${BACKUP_SKIP[@]}"; fi
+  } >"$made/config/xm-backup/skip"
 
   paint
 
@@ -530,7 +555,9 @@ copies() {
     "$cfg/x11/xinputrc" ~/.xinputrc \
     "$(pick config/terminator/config)" ~/.config/terminator/config \
     "$cfg/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf \
-    "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme
+    "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme \
+    "$(pick config/xm-backup/folders)" ~/.config/xm-backup/folders \
+    "$(pick config/xm-backup/skip)" ~/.config/xm-backup/skip
   printf '%s\t%s\n' "$made/plain" ~/.local/share/xm-theme   # for xm-theme
   for d in dunst picom gammastep; do printf '%s\t%s\n' "$(pick config/$d)" ~/.config/"$d"; done
   for f in "$src"/xmonad/bin/xm-*; do printf '%s\t%s\n' "$(pick "xmonad/bin/${f##*/}")" ~/.local/bin/"${f##*/}"; done

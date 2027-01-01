@@ -112,6 +112,7 @@ myKeys c = keymap
         , ("M-C-z", addName "Night light: warmth and hours" (toggleWindow "xm-nightlight-panel" (spawn "xm-nightlight-panel --key")))
         , ("M-C-t", addName "Theme: the desktop's colours" (toggleWindow "xm-theme-panel" (spawn "xm-theme-panel --key")))
         , ("M-C-d", addName "Drivers: versions and problems" (toggleWindow "xm-drivers-panel" (spawn "xm-drivers-panel --key")))
+        , ("M-C-v", run "Throwaway Ubuntu (virtual PC)" "xm-vm")
         , ("M-S-p", run "Next power profile"       "xm-power cycle")
         , ("M-S-n", run "Do not disturb on/off"    "xm-dnd toggle")
         , ("M-S-a", run "Keep awake on/off"        "xm-dim awake")
@@ -798,6 +799,7 @@ myStartupHook = do
   spawn (afterWelcome ++ "sleep 2; xm-tray raise")   -- every start and restart: tray above the bar
   spawnOnce (afterWelcome ++ "sleep 2; copyq")   -- after the tray: its icon doesn't come to a later one
   -- USB drives: mount on plug-in with a pop-up; the bar's folder has the menu
+  -- (with BACKUP in config/settings install.sh has it tell xm-backup of each)
   spawnOnce "udiskie --automount --notify --no-tray"
   -- at login: install.sh puts yours here (STARTUP in config/settings), after the tray, as CopyQ
   -- end of at login
@@ -897,6 +899,7 @@ programNames = M.fromList
   , ("nvidia-settings",      "NVIDIA")
   , ("copyq",                "CopyQ")
   , ("nsxiv",                "nsxiv")
+  , ("qemu-system-x86_64",   "Virtual PC")
   , ("xm-keys",              "Help")        -- Alt+/
   , ("xm-netwatch",          "Net panel")   -- Alt+Ctrl+/
   , ("xm-nightlight-panel",  "Night light") -- Alt+Ctrl+Z

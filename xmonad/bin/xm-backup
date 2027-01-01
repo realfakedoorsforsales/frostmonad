@@ -1,0 +1,377 @@
+#!/usr/bin/python3
+"""Backs up your folders onto a USB drive each time that drive is plugged in,
+with restic: encrypted, and after the first time only what changed. Off, until
+BACKUP in config/settings names folders.
+
+    xm-backup setup     in a terminal, once: picks the drive, asks for a password, makes the first one
+    xm-backup           backs up now; says how the last one went if the drive isn't in
+    xm-backup open      the saved files, day by day, in Files; copy out what you need
+    xm-backup close     done with that (ejecting the drive does it too)
+    xm-backup plugged EVENT UUID    udiskie says what happens to drives
+
+BACKUP and BACKUP_SKIP in config/settings say which folders. With them go /etc
+(what you may read of it) and the list of installed packages with their
+versions: after a driver or a setting went wrong, what it was before is there.
+It brings files back, not a whole system.
+
+On the drive it is the folder frostmonad-backup. The password is kept here,
+for you alone (~/.local/share/xm-backup/password): write it down somewhere
+else too. Without it nobody opens the backup, on a new computer neither do you.
+Nothing old is ever deleted from the drive by itself.
+"""
+import contextlib
+import fcntl
+import fnmatch
+import getpass
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "xm-backup"
+DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "xm-backup"
+STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "xm-backup"
+ETC = Path(os.environ.get("XM_ETC") or "/etc")      # the tests' own
+PASSWORD, DRIVE, LAST, LOG = DATA / "password", STATE / "drive", STATE / "last.json", STATE / "last.log"
+SYSTEM = STATE / "system"                           # the package lists, saved with the rest
+OPENED = RUN / "xm-backup"                          # where the saved files show
+FOLDER = "frostmonad-backup"
+ICON = "\U000F006F"
+AGAIN = 4 * 3600      # seconds: plugged in again sooner than this after a good one, it is left alone
+LITTLE = 0.1          # of the drive free: it says so
+NOT_ALL, WRONG_PASSWORD, NO_BACKUP = 3, 12, 10      # restic's exit codes
+
+
+class Stop(Exception):
+    """Can't be done; the text says why."""
+
+
+def notify(title, body="", urgency="low", value=None):
+    subprocess.run(["xm-notify", *(["-v", str(value)] if value is not None else []), "-u", urgency, "backup", f"{ICON}  {title}", body],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def read(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+
+def lines_of(path):
+    return [line.strip() for line in read(path).splitlines() if line.strip() and not line.startswith("#")]
+
+
+def last():
+    try:
+        return json.loads(read(LAST))
+    except ValueError:
+        return {}
+
+
+def size(n):
+    for unit in ("B", "kB", "MB", "GB"):
+        if n < 1000:
+            return f"{n:.0f} {unit}" if n >= 10 or unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n:.1f} TB"
+
+
+def ago(t):
+    days = int((time.time() - t) // 86400)
+    return time.strftime("today at %H:%M" if time.strftime("%F", time.localtime(t)) == time.strftime("%F") else "%-d %b at %H:%M", time.localtime(t)) + (f", {days} days ago" if days > 1 else "")
+
+
+# --- the drive ---------------------------------------------------------------
+
+def drives():
+    """USB drives with a file system on them that is mounted: [(name, UUID, where)]."""
+    out = subprocess.run(["lsblk", "-J", "-o", "NAME,TRAN,FSTYPE,LABEL,MODEL,UUID,MOUNTPOINT"], capture_output=True, text=True).stdout
+    found = []
+    for disk in json.loads(out or '{"blockdevices": []}')["blockdevices"]:
+        if disk.get("tran") != "usb":
+            continue
+        for p in [disk, *inside(disk)]:
+            if p.get("fstype") and p.get("mountpoint") and p.get("uuid"):
+                found.append((p.get("label") or (disk.get("model") or "USB drive").strip(), p["uuid"], Path(p["mountpoint"])))
+    return found
+
+
+def inside(disk):
+    """Its partitions, and what is unlocked in them (LUKS)."""
+    for p in disk.get("children", []):
+        yield p
+        yield from inside(p)
+
+
+def ours():
+    """(name, where it is mounted) of the backup's drive; None: it isn't in."""
+    uuid = read(DRIVE)
+    return next(((name, where) for name, id_, where in drives() if id_ == uuid), None)
+
+
+def need_folders():
+    """It is off without them. What was saved before can still be opened."""
+    if not lines_of(CONFIG / "folders"):
+        raise Stop("The backup is off: name folders in BACKUP in config/settings, then ./install.sh --no-apt")
+
+
+def need_setup():
+    if not shutil.which("restic"):
+        raise Stop("restic isn't installed: sudo apt install restic")
+    if not read(DRIVE) or not PASSWORD.exists():
+        raise Stop("No drive was picked for it yet: xm-backup setup, in a terminal")
+
+
+def restic(where, *args, **kw):
+    return subprocess.Popen(["restic", "-r", str(where / FOLDER), "--password-file", str(PASSWORD), *args], stdin=subprocess.DEVNULL,
+                            env={**os.environ, "RESTIC_PROGRESS_FPS": "1"}, **kw)
+
+
+def ask_restic(where, *args):
+    p = restic(where, *args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    out, err = p.communicate()
+    return p.returncode, out, err
+
+
+# --- what goes into it -------------------------------------------------------
+
+def folders():
+    need_folders()
+    found = [Path(line).expanduser() for line in lines_of(CONFIG / "folders")]
+    missing = [str(p) for p in found if not p.exists()]
+    there = [p for p in found if p.exists()]
+    if not there:
+        raise Stop(f"None of the folders in BACKUP is there: {', '.join(missing)}")
+    return there, missing
+
+
+def skipped():
+    """Patterns as restic takes them. Its own folder on this computer too: the password isn't for the drive."""
+    found = [str(Path(line).expanduser()) if line.startswith(("~", "/")) else line for line in lines_of(CONFIG / "skip")]
+    return [*found, str(DATA), str(OPENED)]
+
+
+def measure(paths, skip):
+    """About how much that is, before the first time."""
+    total, whole, names = 0, {s for s in skip if s.startswith("/")}, [s for s in skip if not s.startswith("/")]
+    for top in paths:
+        for folder, inside_, files in os.walk(top):
+            inside_[:] = [d for d in inside_ if os.path.join(folder, d) not in whole and not any(fnmatch.fnmatch(d, n) for n in names)]
+            for f in files:
+                with contextlib.suppress(OSError):
+                    s = os.lstat(os.path.join(folder, f))
+                    total += min(s.st_size, s.st_blocks * 512)      # a file with holes: what is in it
+    return total
+
+
+def note_packages():
+    """Which packages are installed, and their versions: what to go back to."""
+    SYSTEM.mkdir(parents=True, exist_ok=True)
+    for name, command in (("packages.txt", ["dpkg-query", "-W", "-f", "${Package} ${Version} ${db:Status-Abbrev}\n"]), ("chosen-by-you.txt", ["apt-mark", "showmanual"]),
+                          ("snaps.txt", ["snap", "list"]), ("kernel.txt", ["uname", "-a"])):
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            r = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            if r.returncode == 0:
+                (SYSTEM / name).write_text(r.stdout)
+
+
+# --- a backup ----------------------------------------------------------------
+
+def back_up():
+    """One, from the start to its pop-up. Runs inside xm-hold (the lid)."""
+    lock = open(RUN / "xm-backup.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise Stop("A backup is under way already") from None
+    need_folders()
+    need_setup()
+    if not (drive := ours()):
+        was = last()
+        raise Stop("Its drive isn't plugged in." + (f" The last one: {ago(was['ended'])}" if was.get("ended") else ""))
+    name, where = drive
+    paths, missing = folders()
+    began = time.time()
+    notify("Backing up", f"onto {name}", value=0)
+    os.nice(19)
+    note_packages()
+    ask_restic(where, "unlock")         # what a broken off one left; not a lock that is in use
+    skip = STATE / "skip"
+    skip.write_text("\n".join(skipped()) + "\n")
+    summary, errors, shown = {}, [], 0
+    with open(LOG, "w") as log:
+        p = restic(where, "backup", "--json", "--tag", "frostmonad", "--exclude-caches", "--exclude-file", str(skip), *map(str, paths), str(ETC), str(SYSTEM),
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        for line in p.stdout:
+            try:
+                said = json.loads(line)
+            except ValueError:
+                log.write(line)
+                continue
+            kind = said.get("message_type")
+            if kind == "status":
+                done = int(100 * said.get("percent_done", 0))
+                if done >= shown + 5:           # every 5%: a pop-up each second is none
+                    shown = done
+                    notify("Backing up", f"onto {name}", value=done)
+            elif kind == "summary":
+                summary = said
+            elif kind in ("error", "exit_error"):
+                log.write(line)
+                item = said.get("item", "")
+                if kind == "error" and item and not item.startswith(str(ETC)) and item not in errors:     # /etc has files that are root's
+                    errors.append(item)
+        code = p.wait()
+    if code not in (0, NOT_ALL) or not summary:
+        gone = not (where / FOLDER).is_dir()
+        raise Stop("The drive was pulled out. The next one goes on where this was" if gone else
+                   {WRONG_PASSWORD: "The password kept here isn't the drive's: xm-backup setup", NO_BACKUP: f"{FOLDER} isn't on the drive any more: xm-backup setup"}.get(
+                       code, f"restic ended with {code}: {LOG}"))
+    free = shutil.disk_usage(where)
+    STATE.mkdir(parents=True, exist_ok=True)
+    LAST.write_text(json.dumps({"ended": time.time(), "added": summary.get("data_added_packed", summary.get("data_added", 0)), "left_out": errors[:50]}))
+    minutes = (time.time() - began) / 60
+    notes = [f"{size(summary.get('data_added_packed', 0))} new, {'under a minute' if minutes < 1 else f'{minutes:.0f} min'}"]
+    if missing:
+        notes.append(f"Not there: {', '.join(missing)}")
+    if errors:
+        notes.append(f"{len(errors)} file{'' if len(errors) == 1 else 's'} couldn't be read: {errors[0]}" + (" and more" if len(errors) > 1 else ""))
+    if free.free < LITTLE * free.total:
+        notes.append(f"Only {size(free.free)} free on it. Old ones stay until you thin them out: see xm-backup in the README")
+    notify("Backed up", "\n".join(notes), "normal" if len(notes) > 1 else "low")
+    return 0
+
+
+def in_background(why):
+    subprocess.Popen(["xm-hold", why, "xm-backup", "run"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def plugged(event, uuid):
+    """udiskie's, for every drive and everything that happens to one. It may
+    still run from before the backup was turned off."""
+    if lines_of(CONFIG / "folders") and event == "device_mounted" and uuid and uuid == read(DRIVE) and time.time() - last().get("ended", 0) > AGAIN:
+        in_background("backing up")
+    return 0
+
+
+def now():
+    """By hand: here it is waited for."""
+    need_folders()
+    need_setup()
+    return subprocess.run(["xm-hold", "backing up", "xm-backup", "run"]).returncode
+
+
+# --- looking into it ---------------------------------------------------------
+
+def open_it():
+    need_setup()
+    if not (drive := ours()):
+        raise Stop("Its drive isn't plugged in")
+    if not os.path.ismount(OPENED):
+        OPENED.mkdir(mode=0o700, exist_ok=True)
+        restic(drive[1], "mount", "--no-lock", str(OPENED), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        end = time.monotonic() + 30
+        while not os.path.ismount(OPENED):
+            if time.monotonic() > end:
+                raise Stop("The backup doesn't open")
+            time.sleep(0.1)
+        notify("The backup is open", "A folder for each day, to copy from; nothing in it can change.\nxm-backup close, or ejecting the drive, closes it")
+    subprocess.Popen(["nautilus", str(OPENED / "snapshots")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return 0
+
+
+def close_it():
+    if os.path.ismount(OPENED):
+        if subprocess.run(["fusermount3", "-u", str(OPENED)], capture_output=True).returncode:
+            raise Stop("The backup is still in use: close its window in Files")
+        notify("The backup is closed")
+    return 0
+
+
+# --- the first time ----------------------------------------------------------
+
+def setup():
+    need_folders()
+    if not sys.stdin.isatty():
+        raise Stop("xm-backup setup asks questions: run it in a terminal")
+    if not shutil.which("restic"):
+        raise Stop("restic isn't installed: sudo apt install restic")
+    found = drives()
+    if not found:
+        raise Stop("no USB drive is plugged in and mounted")
+    print("Which drive? Nothing on it is deleted: the backup is a folder of its own there.\n")
+    for i, (name, _, where) in enumerate(found, 1):
+        free = shutil.disk_usage(where)
+        print(f"  {i}  {name}: {size(free.free)} free of {size(free.total)}" + ("  (has a backup already)" if (where / FOLDER).is_dir() else ""))
+    picked = input(f"\n[{1 if len(found) == 1 else '1-' + str(len(found))}] ").strip() or ("1" if len(found) == 1 else "")
+    if not picked.isdigit() or not 1 <= int(picked) <= len(found):
+        raise Stop("none picked, nothing changed")
+    name, uuid, where = found[int(picked) - 1]
+    paths, missing = folders()
+    there = (where / FOLDER).is_dir()
+    print(f"\nBacked up are: {', '.join(map(str, paths))}, and /etc (BACKUP in config/settings)")
+    if missing:
+        print(f"Not there: {', '.join(missing)}")
+    if not there:
+        print("Measuring them...", flush=True)
+        much, free = measure(paths, skipped()), shutil.disk_usage(where).free
+        print(f"About {size(much)}; the drive has {size(free)} free.")
+        if much > free * 1.2:       # restic packs it: a little over may still fit
+            raise Stop("that doesn't fit: fewer folders in BACKUP, or more in BACKUP_SKIP, in config/settings, then ./install.sh --no-apt")
+        print("\nA password for it. WRITE IT DOWN somewhere else: if this computer is lost, nothing else opens the backup.")
+    word = getpass.getpass("Password: " if not there else "\nIts password: ")
+    if not word:
+        raise Stop("no password, nothing changed")
+    if not there and getpass.getpass("The same again: ") != word:
+        raise Stop("they weren't the same, nothing changed")
+    DATA.mkdir(parents=True, exist_ok=True)
+    DATA.chmod(0o700)
+    new = PASSWORD.with_suffix(".new")
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(word + "\n")
+    command = ["restic", "-r", str(where / FOLDER), "--password-file", str(new), *(("cat", "config") if there else ("init",))]
+    r = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        new.unlink()
+        raise Stop("that isn't its password" if r.returncode == WRONG_PASSWORD else f"restic: {(r.stderr.strip().splitlines() or ['it failed'])[-1]}")
+    os.replace(new, PASSWORD)
+    STATE.mkdir(parents=True, exist_ok=True)
+    DRIVE.write_text(uuid + "\n")
+    LAST.unlink(missing_ok=True)
+    in_background("backing up")
+    print(f"\nDone. The first backup onto {name} has begun; a pop-up says when it is over. From now on it happens when you plug it in.")
+    return 0
+
+
+def main(args):
+    commands = {"": (0, now), "now": (0, now), "run": (0, back_up), "setup": (0, setup), "open": (0, open_it), "close": (0, close_it), "plugged": (2, plugged)}
+    command, rest = (args[0], args[1:]) if args else ("", [])
+    if command not in commands or len(rest) != commands[command][0]:
+        print("usage:\n" + __doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    try:
+        return commands[command][1](*rest)
+    except Stop as e:
+        print(f"xm-backup: {e}", file=sys.stderr)
+        if command in ("run", "open", "close"):
+            notify("Not backed up" if command == "run" else "That didn't work", str(e), "normal")
+        return 1
+    except OSError as e:
+        print(f"xm-backup: {e.filename or ''} {e.strerror or e}", file=sys.stderr)
+        if command == "run":
+            notify("Not backed up", f"{e.strerror or e}: {e.filename or ''}", "normal")
+        return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (KeyboardInterrupt, EOFError):
+        print("\nnothing changed", file=sys.stderr)
+        sys.exit(1)

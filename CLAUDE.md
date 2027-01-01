@@ -11,7 +11,8 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   Never mix Mod+Shift into the program scheme.
 - Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
   Alt+Space = window layout. Alt+/ = help window, Alt+Ctrl+/ = net panel, Alt+Ctrl+Z = night
-  light panel, Alt+Ctrl+T = theme panel, Alt+Ctrl+D = drivers panel
+  light panel, Alt+Ctrl+T = theme panel, Alt+Ctrl+D = drivers panel,
+  Alt+Ctrl+V = throwaway Ubuntu (xm-vm)
   (all toggle; Claude takes Ctrl+Shift+/).
   Volume, brightness and keyboard light are on the Fn keys.
 - Removed on purpose, don't bring back: Alt+1..9, Alt+Shift+1..9, Alt+J/K/M,
@@ -59,6 +60,7 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   - Never over a browser's private window: no logo, no hold, nothing in the log.
   - Experimental, off, keep it: every program at once (SIGN_ALL in xm-loading).
 - No confirmation dialogs (the power key acts at once).
+- What the lid shouldn't cut short (a backup) runs in xm-hold.
 - Windows open on the current workspace: no per-program workspace rules, and
   programs' own requests to move (_NET_WM_DESKTOP) are ignored.
 - Bar fields keep a fixed width (nothing jumps when the net speed changes).

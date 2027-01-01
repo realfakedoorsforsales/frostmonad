@@ -2113,11 +2113,31 @@ class InstallSettings(InstallBase):
             r = subprocess.run(["/usr/bin/ghc", "-fno-code", "-v0", str(hs)], capture_output=True, text=True, timeout=120)
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_what_is_backed_up(self):
+        home = self.sb.home
+        lines = lambda name: [line for line in self.installed(f".config/xm-backup/{name}").splitlines() if line[0] != "#"]
+        hs = home / ".config/xmonad/xmonad.hs"
+        plain = '\n  spawnOnce "udiskie --automount --notify --no-tray"\n'
+        told = plain.replace('"\n', " --event-hook 'xm-backup plugged {event} {id_uuid}'\"\n")
+        self.install()      # settings from before there was BACKUP: none
+        self.assertEqual(lines("folders"), [])
+        self.assertIn(f"{home}/.cache", lines("skip"))
+        self.assertIn(plain, hs.read_text())
+        self.settings(BACKUP="(~/dev '/mnt/my photos')", BACKUP_SKIP="(~/dev/big '*.iso')")
+        self.install()
+        self.assertEqual(lines("folders"), [f"{home}/dev", "/mnt/my photos"])
+        self.assertEqual(lines("skip"), [f"{home}/dev/big", "*.iso"])
+        self.assertIn(told, hs.read_text())
+        self.settings(BACKUP="()")
+        self.install()
+        self.assertEqual(lines("folders"), [])
+        self.assertIn(plain, hs.read_text(), "off again, and it is still told of drives")
+
     def test_a_mistake_installs_nothing(self):
         for wrong in ({"LAYOUTS": "'us de'"}, {"LOCATION": "Warsaw"}, {"EXTRAS": "(amd64)"},
                       {"PROGRAMS": "()"}, {"PROGRAMS": '("s | Shop | sh")'}, {"PROGRAMS": '("w | Browser")'},
                       {"PROGRAMS": '("w | A | sh" "w | B | sh")'}, {"XKB_OPTIONS": "'a/b'"},
-                      {"STARTUP": '("")'}, {"STARTUP": "('a\\b')"}):
+                      {"BACKUP": "(Documents)"}, {"BACKUP_SKIP": '("")'}, {"STARTUP": '("")'}, {"STARTUP": "('a\\b')"}):
             with self.subTest(wrong=wrong):
                 self.settings(**wrong)
                 r = self.script("--no-apt")

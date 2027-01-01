@@ -121,6 +121,7 @@ def menu():
         if r.returncode:
             notify(f"{USB}  Could not mount", r.stderr.strip()[:200])
     elif action == "eject":
+        run("xm-backup", "close")       # its files, looked at: they kept the drive in use
         _, parts = next(d for d in drives() if d[0]["name"] == disk["name"])
         for p in parts:
             if p.get("mountpoint"):

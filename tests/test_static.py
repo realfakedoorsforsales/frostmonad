@@ -79,9 +79,10 @@ class Scripts(unittest.TestCase):
     def test_a_licence_and_no_settings_of_yours_in_git(self):
         self.assertIn("BSD 3-Clause License", text("LICENSE"))
         self.assertIn("/config/settings\n", text(".gitignore"))
-        for name in ("LAYOUTS", "LAYOUT_VARIANTS", "XKB_OPTIONS", "LOCATION", "THEME", "PROGRAMS", "EXTRAS"):
+        for name in ("LAYOUTS", "LAYOUT_VARIANTS", "XKB_OPTIONS", "LOCATION", "THEME", "PROGRAMS", "BACKUP", "BACKUP_SKIP", "EXTRAS"):
             self.assertRegex(text("config/settings.example"), rf"(?m)^{name}=")
         self.assertRegex(text("config/settings.example"), r"(?m)^EXTRAS=\(\)$", "a plain install adds a risky part")
+        self.assertRegex(text("config/settings.example"), r"(?m)^BACKUP=\(\n(  #.*\n)*\)$", "a plain install backs something up")
 
     def test_install_sh_installs_what_the_tests_need(self):
         for pkg in ("xvfb", "shellcheck", "python3-pyflakes"):

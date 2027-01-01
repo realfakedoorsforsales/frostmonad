@@ -1,0 +1,43 @@
+#!/bin/bash
+# Runs something that closing the lid shouldn't cut short: a backup, a long test.
+#   xm-hold WHY COMMAND [ARG...]
+# Until it ends, closing the lid locks the screen and doesn't suspend; logind
+# suspends after it, if the lid is still closed. Only the lid: Suspend in the
+# session menu and the power key are meant, and act at once as always.
+# Where logind won't have it (no session of yours here) the command just runs.
+# For a job inside a program: run "xm-hold WHY cat" and close its stdin at the end.
+set -u
+shopt -s nullglob
+(($# >= 2)) || { echo "usage: xm-hold WHY COMMAND [ARG...]" >&2; exit 2; }
+
+if [[ $1 != --held ]]; then
+  if systemd-inhibit --what=handle-lid-switch true 2>/dev/null; then
+    exec systemd-inhibit --what=handle-lid-switch --who=frostmonad --why="$1" --mode=block "$0" --held "$@"
+  fi
+  shift
+  exec "$@"
+fi
+why=$2
+shift 2
+
+lids=("${XM_PROC:-/proc}"/acpi/button/lid/*/state)
+((${#lids[@]})) || exec "$@"     # no lid
+
+# Every 2 s, without a process for it: read waits on a pipe nobody writes to.
+watch_lid() {
+  local was=open now
+  exec {never}<> <(:)
+  while :; do
+    read -r _ now <"${lids[0]}" || now=open
+    if [[ $now == closed && $was != closed ]]; then
+      xm-notify hold $'\U000F06CA  Awake with the lid closed' "$why"
+      xm-lock now      # suspending did that
+    fi
+    was=$now
+    read -rt 2 -u "$never"
+  done
+}
+watch_lid </dev/null >/dev/null 2>&1 &
+watcher=$!
+trap 'kill "$watcher" 2>/dev/null' EXIT
+"$@"       # in front: in the background bash takes its stdin away

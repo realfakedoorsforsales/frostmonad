@@ -1,0 +1,2 @@
+# Folders that xm-backup saves onto its USB drive, one a line. None: the backup
+# is off. install.sh writes it from BACKUP in config/settings.
