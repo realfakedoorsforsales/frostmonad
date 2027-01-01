@@ -31,7 +31,6 @@ main() {
       stop "$dir has changes of your own: commit them or put them away, then run this again"
     echo ":: updating $dir to $tag"
     git -C "$dir" fetch -q --depth 1 "$repo" "refs/tags/$tag:refs/tags/$tag" 2>/dev/null || true   # there already
-    git -C "$dir" -c advice.detachedHead=false checkout -q "$tag"
   elif [ -e "$dir" ]; then
     stop "$dir is there already and isn't this repository: set FROSTMONAD_DIR to another folder"
   else
@@ -40,8 +39,8 @@ main() {
     git init -q -b main "$dir"
     git -C "$dir" remote add origin "$repo"
     git -C "$dir" fetch -q --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
-    git -C "$dir" -c advice.detachedHead=false checkout -q "$tag"
   fi
+  git -C "$dir" -c advice.detachedHead=false checkout -q "$tag"
   cd "$dir"
   # sh reads this script from the pipe: the installer's questions need the terminal
   if [ -z "${XM_NO_TTY:-}" ] && (: </dev/tty) 2>/dev/null; then exec ./install.sh "$@" </dev/tty; fi

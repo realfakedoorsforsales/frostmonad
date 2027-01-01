@@ -9,7 +9,7 @@ import XMonad
 import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, doTo, ignoringWSs)
 import XMonad.Hooks.EwmhDesktops (addEwmhWorkspaceSort, ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (avoidStruts, checkDock, docks)
-import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog, isFullscreen, isInProperty)
+import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog, isFullscreen, isInProperty, isNotification)
 import XMonad.Hooks.StatusBar (statusBarProp, withSB)
 import XMonad.Hooks.StatusBar.PP
 import XMonad.Layout.LayoutModifier (LayoutModifier (..), ModifiedLayout (..))
@@ -22,6 +22,7 @@ import XMonad.Util.EZConfig (mkNamedKeymap)
 import XMonad.Util.Hacks (trayerAboveXmobarEventHook, trayerPaddingXmobarEventHook)
 import XMonad.Util.NamedActions
 import XMonad.Util.NamedScratchpad
+import XMonad.Util.WindowProperties (getProp32s)
 import XMonad.Util.WorkspaceCompare (filterOutWs, getSortByIndex)
 import XMonad.Util.SpawnOnce (spawnOnce)
 
@@ -29,11 +30,13 @@ import qualified XMonad.StackSet as W
 import qualified XMonad.Util.ExtensibleState as XS
 import qualified Data.Map as M
 import qualified Data.Set as S
+import Control.Applicative ((<|>))
 import Control.Monad (filterM, forM_, unless, when)
 import Data.Char (toLower, toUpper)
 import Data.List (find, isPrefixOf, isSuffixOf)
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Monoid (All (..))
+import Foreign.C.Types (CLong)
 import System.Directory (doesDirectoryExist, doesFileExist, removeFile, renameFile)
 import System.Environment (lookupEnv)
 import System.Exit (exitSuccess)
@@ -66,6 +69,7 @@ myKeys c = keymap
     -- one binding at a time keeps their order here (mkNamedKeymap sorts a list)
     section heading ks = subtitle heading : concatMap (mkNamedKeymap c . pure) ks
     run name cmd = addName name (spawn cmd)
+    panel name = toggleWindow name (spawn (name ++ " --key"))
     -- Keys next to each other with the same description share one line in
     -- the help window ("Previous / next wallpaper": Super + [ ]).
 
@@ -109,14 +113,14 @@ myKeys c = keymap
         , ("M-a",   run "Go to the last pop-up's program" "xm-popjump")
         , ("M-S-d", run "Display layout"           "xm-display")
         , ("M-S-z", run "Night light on/off"       "xm-nightlight toggle")
-        , ("M-C-z", addName "Night light: warmth and hours" (toggleWindow "xm-nightlight-panel" (spawn "xm-nightlight-panel --key")))
-        , ("M-C-t", addName "Theme: the desktop's colours" (toggleWindow "xm-theme-panel" (spawn "xm-theme-panel --key")))
-        , ("M-C-d", addName "Drivers: versions and problems" (toggleWindow "xm-drivers-panel" (spawn "xm-drivers-panel --key")))
+        , ("M-C-z", addName "Night light: warmth and hours" (panel "xm-nightlight-panel"))
+        , ("M-C-t", addName "Theme: the desktop's colours" (panel "xm-theme-panel"))
+        , ("M-C-d", addName "Drivers: versions and problems" (panel "xm-drivers-panel"))
         , ("M-C-v", run "Throwaway Ubuntu (virtual PC)" "xm-vm")
         , ("M-S-p", run "Next power profile"       "xm-power cycle")
         , ("M-S-n", run "Do not disturb on/off"    "xm-dnd toggle")
         , ("M-S-a", run "Keep awake on/off"        "xm-dim awake")
-        , ("M-C-/", addName "Net panel: who talks to whom" (toggleWindow "xm-netwatch" (spawn "xm-netwatch --key")))
+        , ("M-C-/", addName "Net panel: who talks to whom" (panel "xm-netwatch"))
         ]
 
       ^++^ section "Windows"
@@ -203,10 +207,8 @@ toggleWindow res start = do
   case open of
     [] -> start
     w : _
-      | w `elem` W.index ws -> withDisplay $ \d -> do
-          mark <- getAtom "_XM_TOGGLE"
-          io $ changeProperty32 d w mark cARDINAL propModeReplace [1]
-      | otherwise -> withDisplay $ \d -> do
+      | w `elem` W.index ws -> setProp "_XM_TOGGLE" [1] w
+      | otherwise -> do
           -- hidden till redrawn, then faded in (xm-loading); not when it
           -- was in view on another monitor: drawn already, it stays mapped,
           -- and nothing would fade it in (it stayed invisible)
@@ -214,9 +216,20 @@ toggleWindow res start = do
           unless inView (markWindow Glass w)
           -- holding the keys that brought it: their repeats aren't a new
           -- press to close it (the window disarms till the keys come up)
-          brought <- getAtom "_XM_BROUGHT"
-          io $ changeProperty32 d w brought cARDINAL propModeReplace [1]
+          setProp "_XM_BROUGHT" [1] w
           windows (W.focusWindow w . W.shiftWin (W.currentTag ws) w)
+
+-- Sets a property of a window: how xmonad tells picom and the xm-* scripts
+-- what a window is or does. (getProp32s reads one.)
+setProp :: String -> [CLong] -> Window -> X ()
+setProp name values w = withDisplay $ \d -> do
+  prop <- getAtom name
+  io $ changeProperty32 d w prop cARDINAL propModeReplace values
+
+-- The window that owns a selection, as a script does while it runs (X frees
+-- it if it dies). none: nobody.
+selectionOwner :: String -> X Window
+selectionOwner name = withDisplay $ \d -> getAtom name >>= io . xGetSelectionOwner d
 
 -- Alt+Shift+C. A window is asked to close, and a program that lives in the
 -- tray (Claude, Telegram) then hides it and stays; one that doesn't
@@ -227,8 +240,7 @@ toggleWindow res start = do
 -- the icon to bring back. Not if that process is gone: nothing could.
 closeWindow :: X ()
 closeWindow = withFocused $ \w -> withDisplay $ \d -> do
-  tray <- getAtom "_XM_IN_TRAY"
-  icon <- io $ getWindowProperty32 d tray w
+  icon <- getProp32s "_XM_IN_TRAY" w
   held <- case icon of
     Just [pid] -> io $ doesDirectoryExist ("/proc/" ++ show pid)
     _          -> pure False
@@ -269,21 +281,17 @@ superTap KeyEvent { ev_event_type = t, ev_keycode = code, ev_time = now } = do
           Just (since, again) | now - since < tapTime -> do
             XS.put (SuperTaps Nothing (if again then Nothing else Just now))
             view (if again then 2 else 1)
-            shown <- withDisplay $ \d -> getAtom "_XM_SPREAD" >>= io . xGetSelectionOwner d
+            shown <- selectionOwner "_XM_SPREAD"
             if again then toggleWindow "xm-overview" (spawn "xm-overview")
-              else if shown /= none then withDisplay $ \d -> do
-                mark <- getAtom "_XM_TOGGLE"
-                io $ changeProperty32 d shown mark cARDINAL propModeReplace [1]
+              else if shown /= none then setProp "_XM_TOGGLE" [1] shown
               else toggleWindow "xm-overview" (spawn "xm-overview windows")
           _ -> XS.put (SuperTaps Nothing Nothing)
       | otherwise -> pure ()
   pure (All True)
   where
-    view which = withDisplay $ \d -> do
-      root <- asks theRoot
-      kind <- getAtom "_XM_OVERVIEW"
+    view which = do
       Rectangle x y w h <- gets (screenRect . W.screenDetail . W.current . windowset)
-      io $ changeProperty32 d root kind cARDINAL propModeReplace
+      asks theRoot >>= setProp "_XM_OVERVIEW"
         [which, fromIntegral x, fromIntegral y, fromIntegral w, fromIntegral h]
 superTap _ = pure (All True)
 
@@ -312,9 +320,7 @@ switchWith first to = do
   ring <- filterM (runQuery (resource =? "xm-overview")) (W.index ws)
   case ring of
     w : _ | to `elem` map W.tag (W.hidden ws) -> do
-      withDisplay $ \d -> do
-        leave <- getAtom "_XM_LEAVE"
-        io $ changeProperty32 d w leave cARDINAL propModeReplace [1]
+      setProp "_XM_LEAVE" [1] w
       windows (W.focusWindow w . W.greedyView to . W.shiftWin to w)
     _ -> windows (W.greedyView to . first to)
 
@@ -432,9 +438,7 @@ layoutZoom :: X () -> X ()
 layoutZoom change = do
   ws <- gets windowset
   let tiled = filter (`M.notMember` W.floating ws) (W.index ws)
-  unless (null tiled) $ withDisplay $ \d -> do
-    mark <- getAtom "_XM_LAYOUT"
-    io $ mapM_ (\w -> changeProperty32 d w mark cARDINAL propModeReplace [1]) tiled
+  mapM_ (setProp "_XM_LAYOUT" [1]) tiled
   change
   unless (null tiled) $
     spawn ("sleep " ++ layoutZoomSeconds ++ "; for w in " ++ unwords (map show tiled)
@@ -458,35 +462,28 @@ jumpZoom :: Event -> X All
 jumpZoom ClientMessageEvent { ev_window = w, ev_message_type = t } = do
   activate <- getAtom "_NET_ACTIVE_WINDOW"
   ws <- gets windowset
-  if t /= activate || not (W.member w ws) || W.peek ws == Just w then pure (All True) else
-    withDisplay $ \d -> do
-      loading <- getAtom "_XM_LOADING"
-      opening <- io $ getWindowProperty32 d loading w
-      if opening /= Nothing then pure (All True) else jump 1 w w >> pure (All False)
+  if t /= activate || not (W.member w ws) || W.peek ws == Just w then pure (All True) else do
+    opening <- getProp32s "_XM_LOADING" w
+    if opening /= Nothing then pure (All True) else jump 1 w w >> pure (All False)
 jumpZoom PropertyEvent { ev_window = w, ev_atom = a, ev_propstate = change } = do
   go <- getAtom "_XM_JUMP_GO"
   here <- gets (W.member w . windowset)
   when (a == go && change == propertyNewValue && here) $ do
-    growing <- withDisplay $ \d -> do
+    growing <- (== Just [1]) <$> getProp32s "_XM_JUMP" w
+    when growing $ withDisplay $ \d -> do
       opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
-      mark <- getAtom "_XM_JUMP"
-      growing <- io $ getWindowProperty32 d mark w
-      when (growing == Just [1]) $
-        io $ changeProperty32 d w opacity cARDINAL propModeReplace [4290672328]
-      pure growing
+      io $ changeProperty32 d w opacity cARDINAL propModeReplace [4290672328]
     windows (W.focusWindow w)
     -- its opacity only if set here: a window still opening has its frost in it
     spawn ("sleep " ++ jumpZoomSeconds ++ "; xprop -id " ++ show w
-           ++ (if growing == Just [1] then " -remove _NET_WM_WINDOW_OPACITY" else "") ++ " -remove _XM_JUMP -remove _XM_JUMP_GO 2>/dev/null")
+           ++ (if growing then " -remove _NET_WM_WINDOW_OPACITY" else "") ++ " -remove _XM_JUMP -remove _XM_JUMP_GO 2>/dev/null")
   pure (All True)
-  where propertyNewValue = 0
 jumpZoom _ = pure (All True)
 
 -- Marks a window for picom, then goes to `to` (itself, or the video).
-jump :: Int -> Window -> Window -> X ()
-jump kind marked to = withDisplay $ \d -> do
-  mark <- getAtom "_XM_JUMP"
-  io $ changeProperty32 d marked mark cARDINAL propModeReplace [fromIntegral kind]
+jump :: CLong -> Window -> Window -> X ()
+jump kind marked to = do
+  setProp "_XM_JUMP" [kind] marked
   spawn ("sleep 0.04; xprop -id " ++ show to ++ " -f _XM_JUMP_GO 32c -set _XM_JUMP_GO 1"
          ++ if marked == to then "" else
               "; sleep " ++ jumpZoomSeconds ++ "; xprop -id " ++ show marked ++ " -remove _XM_JUMP 2>/dev/null")
@@ -538,11 +535,9 @@ instance LayoutModifier HideBehindFullscreen Window where
       -- (even on other workspaces). Count them as mapped, then hide them.
       hideStale w = do
         known <- gets (S.member w . mapped)
-        unless known $ do
-          wa <- catchX (Just <$> withDisplay (\d -> io (getWindowAttributes d w))) (pure Nothing)
-          when (maybe False ((/= waIsUnmapped) . wa_map_state) wa) $ do
-            modify (\st -> st { mapped = S.insert w (mapped st) })
-            hide w
+        unless known $ whenX (alreadyShown w) $ do
+          modify (\st -> st { mapped = S.insert w (mapped st) })
+          hide w
 
 hideBehindFullscreen :: l Window -> ModifiedLayout HideBehindFullscreen l Window
 hideBehindFullscreen = ModifiedLayout HideBehindFullscreen
@@ -557,11 +552,10 @@ fillsScreen ws w = M.lookup w (W.floating ws) == Just (W.RationalRect 0 0 1 1)
 -- pop-ups. After every change (logHook), as xmonad stacks them anew each time.
 overFullscreen :: X ()
 overFullscreen = withWindowSet $ \ws -> withDisplay $ \d ->
-  forM_ (map W.workspace (W.current ws : W.visible ws)) $ \wk ->
-    whenJust (W.stack wk) $ \st -> do
-      let others = W.up st ++ W.down st
-      when (any (fillsScreen ws) (W.integrate st)) $
-        io $ restackWindows d (W.focus st : filter (`M.member` W.floating ws) others)
+  forM_ (mapMaybe (W.stack . W.workspace) (W.screens ws)) $ \st -> do
+    let others = W.up st ++ W.down st
+    when (any (fillsScreen ws) (W.integrate st)) $
+      io $ restackWindows d (W.focus st : filter (`M.member` W.floating ws) others)
 
 -- Moving the mouse over what shows of the video doesn't go to it: the
 -- window over it would vanish. A click on it or Alt+Tab does.
@@ -629,26 +623,21 @@ underPopUps :: ManageHook
 underPopUps = do
   w <- ask
   liftX $ withDisplay $ \d -> do
-    kind <- getAtom "_NET_WM_WINDOW_TYPE"
-    popUp <- getAtom "_NET_WM_WINDOW_TYPE_NOTIFICATION"
     root <- asks theRoot
     (_, _, bottomUp) <- io (queryTree d root)
-    let up p = catchX (io $ do
-          a <- getWindowAttributes d p
+    let up p = catchX (do
+          a <- io (getWindowAttributes d p)
           if not (wa_override_redirect a) || wa_map_state a /= waIsViewable then pure False else
-            maybe False (fromIntegral popUp `elem`) <$> getWindowProperty32 d kind p) (pure False)
+            runQuery isNotification p) (pure False)
     popUps <- filterM up (filter (/= w) bottomUp)
     whenJust (listToMaybe popUps) $ \p -> io (restackWindows d [p, w])   -- under the lowest
   idHook
 
 -- Runs the action the first time a window is shown, marking it _XM_SHOWN.
 firstShow :: Window -> X () -> X ()
-firstShow w act = withDisplay $ \d -> do
-  shown <- getAtom "_XM_SHOWN"
-  seen <- io $ getWindowProperty32 d shown w
-  when (seen == Nothing) $ do
-    io $ changeProperty32 d w shown cARDINAL propModeReplace [1]
-    act
+firstShow w act = do
+  seen <- getProp32s "_XM_SHOWN" w
+  when (seen == Nothing) $ setProp "_XM_SHOWN" [1] w >> act
 
 -- The mark itself (also for a glass window toggleWindow brings over from
 -- another workspace: unmapped, X kept none of its picture, so it fades in
@@ -660,16 +649,14 @@ firstShow w act = withDisplay $ \d -> do
 data Veil = Bar | Glass | Cover | Program | Page
 
 markWindow :: Veil -> Window -> X ()
-markWindow veil w = withDisplay $ \d -> do
+markWindow veil w = do
   puffs <- watcherRuns
   when puffs $ do
-    mark <- getAtom "_XM_LOADING"
-    opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
-    io $ changeProperty32 d w mark cARDINAL propModeReplace [kind]
+    setProp "_XM_LOADING" [kind] w
     -- picom follows this one live (not _XM_LOADING): in frost.glsl 0.896 of
     -- 0xffffffff is plain frost; from there xm-loading takes it on (0.90 to
     -- 0.99: frosted, the program showing blurred, still opaque)
-    io $ changeProperty32 d w opacity cARDINAL propModeReplace [opacityOf]
+    setProp "_NET_WM_WINDOW_OPACITY" [opacityOf] w
   where
     (kind, opacityOf) = case veil of
       Bar -> (1, 0)
@@ -681,12 +668,7 @@ markWindow veil w = withDisplay $ \d -> do
 myManageHook :: ManageHook
 myManageHook = composeAll
   [ isDialog                 --> doCenterFloat
-  , resource  =? "xm-keys"   --> doCenterFloat   -- help window (Alt+/)
-  , resource  =? "xm-netwatch" --> doCenterFloat -- net panel (Alt+Ctrl+/)
-  , resource  =? "xm-nightlight-panel" --> doCenterFloat -- night light (Alt+Ctrl+Z)
-  , resource  =? "xm-theme-panel" --> doCenterFloat -- theme (Alt+Ctrl+T)
-  , resource  =? "xm-drivers-panel" --> doCenterFloat -- drivers (Alt+Ctrl+D)
-  , resource  =? "xm-overview" --> doCenterFloat -- all workspaces (Super twice)
+  , isGlass                  --> doCenterFloat   -- our own windows (programNames says which)
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
   , className =? "copyq"     --> doCenterFloat
@@ -727,7 +709,7 @@ instance ExtensionClass SpreadOpen where
 spreadOpen :: X Bool
 spreadOpen = do
   SpreadOpen said <- XS.get
-  owner <- withDisplay $ \d -> getAtom "_XM_SPREAD" >>= io . xGetSelectionOwner d   -- none: it crashed
+  owner <- selectionOwner "_XM_SPREAD"   -- none: it crashed
   pure (said && owner /= none)
 
 spreadBar :: Event -> X All
@@ -799,7 +781,6 @@ myStartupHook = do
   spawn (afterWelcome ++ "sleep 2; xm-tray raise")   -- every start and restart: tray above the bar
   spawnOnce (afterWelcome ++ "sleep 2; copyq")   -- after the tray: its icon doesn't come to a later one
   -- USB drives: mount on plug-in with a pop-up; the bar's folder has the menu
-  -- (with BACKUP in config/settings install.sh has it tell xm-backup of each)
   spawnOnce "udiskie --automount --notify --no-tray"
   -- at login: install.sh puts yours here (STARTUP in config/settings), after the tray, as CopyQ
   -- end of at login
@@ -862,7 +843,7 @@ programName = withWindowSet $ \ws -> case W.peek ws of
     cls <- runQuery className w
     res <- runQuery resource w
     let known k = M.lookup (map toLower k) programNames
-        name    = fromMaybe (tidy cls) (maybe (known res) Just (known cls))
+        name    = fromMaybe (tidy cls) (known cls <|> known res)
     winTitle <- runQuery title w
     -- 12 characters at most (was 30): the bar has room for that next to the
     -- right side's fixed-width fields, a longer name ran into them
@@ -949,11 +930,9 @@ zoomJumps c = c { handleEventHook = \e -> do
     All goOn <- jumpZoom e
     if goOn then handleEventHook c e else pure (All False) }
 
--- xm-loading runs: it owns _XM_LOADING_WATCHER (X frees it if it dies).
+-- xm-loading runs: it owns _XM_LOADING_WATCHER.
 watcherRuns :: X Bool
-watcherRuns = withDisplay $ \d -> do
-  watcher <- getAtom "_XM_LOADING_WATCHER"
-  (/= none) <$> io (xGetSelectionOwner d watcher)
+watcherRuns = (/= none) <$> selectionOwner "_XM_LOADING_WATCHER"
 
 -- A program closing a tiled window: its place stays empty while the frost
 -- puff fades there (xm-loading, PUFF seconds), then the neighbours move in.
@@ -979,12 +958,10 @@ closingSlot UnmapEvent { ev_window = w, ev_send_event = synthetic } = do
   puffs <- watcherRuns
   let tiled wk = filter (`M.notMember` W.floating ws) (W.integrate' (W.stack wk))
       moves wk = w `elem` tiled wk && length (tiled wk) > 1
-      shown = map W.workspace (W.current ws : W.visible ws)
+      shown = map W.workspace (W.screens ws)
       closing = (synthetic || expected == 0) && puffs && W.member w ws
   -- before hide marks it iconic (windows, below or in xmonad's own unmanage)
-  when closing $ withDisplay $ \d -> do
-    mark <- getAtom "_XM_CLOSING"
-    io $ changeProperty32 d w mark cARDINAL propModeReplace [1]
+  when closing $ setProp "_XM_CLOSING" [1] w
   if not (closing && any moves shown)
     then pure (All True)   -- xmonad's own handling
     else do

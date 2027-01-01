@@ -42,17 +42,15 @@ case ${1:-} in
   *) echo "usage: xm-display [plugged]" >&2; exit 2 ;;
 esac
 
-laptop=$(xrandr --query | awk '/^eDP[^ ]* connected/ { print $1; exit }')
-external=$(xrandr --query | awk '/ connected/ && $1 !~ /^eDP/ { print $1; exit }')
-others=$(xrandr --query | awk '/ (dis)?connected/ && $1 !~ /^eDP/ { print $1 }')
+q=$(xrandr --query)
+laptop=$(awk '/^eDP[^ ]* connected/ { print $1; exit }' <<<"$q")
+external=$(awk '/ connected/ && $1 !~ /^eDP/ { print $1; exit }' <<<"$q")
+others=$(awk '/ (dis)?connected/ && $1 !~ /^eDP/ { print $1 }' <<<"$q")
 
 after() { "$HOME/.config/autorandr/postswitch" "$choice" >/dev/null 2>&1 & }   # with the pop-up's text
 
-off_others() { # outputs to switch off, except $1
-  local args=() o
-  for o in $others; do [[ $o == "${1:-}" ]] || args+=(--output "$o" --off); done
-  ((${#args[@]})) && printf '%s\n' "${args[@]}"
-  return 0
+extend() { # --right-of|--left-of|--above, the laptop
+  xrandr --output "$laptop" --auto --primary --output "$external" --auto "$1" "$laptop"
 }
 
 menu=("Laptop screen only")
@@ -69,19 +67,18 @@ menu+=("Save current layout as a profile…")
 
 choice=$(printf '%s\n' "${menu[@]}" | xm-dmenu -l 10 -p 'Display') || exit 0
 
-mapfile -t off < <(off_others)
+off=()   # the outputs to switch off: every one but the laptop's and, if you picked it, the external one
+for o in $others; do
+  [[ $choice == "External only"* && $o == "$external" ]] || off+=(--output "$o" --off)
+done
 case $choice in
   "Laptop screen only")
     xrandr --output "$laptop" --auto --primary "${off[@]}" ;;
   "External only"*)
-    mapfile -t off < <(off_others "$external")
     xrandr --output "$external" --auto --primary --output "$laptop" --off "${off[@]}" ;;
-  "Extend: "*" right of laptop")
-    xrandr --output "$laptop" --auto --primary --output "$external" --auto --right-of "$laptop" ;;
-  "Extend: "*" left of laptop")
-    xrandr --output "$laptop" --auto --primary --output "$external" --auto --left-of "$laptop" ;;
-  "Extend: "*" above laptop")
-    xrandr --output "$laptop" --auto --primary --output "$external" --auto --above "$laptop" ;;
+  "Extend: "*" right of laptop") extend --right-of ;;
+  "Extend: "*" left of laptop") extend --left-of ;;
+  "Extend: "*" above laptop") extend --above ;;
   "Mirror laptop on"*)
     autorandr --load common      # both at the largest resolution they share
     exit 0 ;;                    # autorandr runs postswitch itself (twice, with after)

@@ -247,9 +247,6 @@ def shared(alts):
 
 def columns(secs, n=3):
     """Sections split into n columns in order, the tallest column as short as can be."""
-    sizes = [len(rows) + 2 for _, rows in secs]   # title and the gap after it
-    best = None
-
     def split(start, parts):
         if parts == 1:
             yield [secs[start:]]
@@ -257,11 +254,10 @@ def columns(secs, n=3):
         for end in range(start + 1, len(secs) - parts + 2):
             for rest in split(end, parts - 1):
                 yield [secs[start:end]] + rest
-    for cols in split(0, min(n, len(secs))):
-        height = max(sum(sizes[secs.index(s)] for s in col) for col in cols)
-        if best is None or height < best[0]:
-            best = (height, cols)
-    return best[1]
+
+    def height(cols):
+        return max(sum(len(rows) + 2 for _, rows in col) for col in cols)   # + 2: the title and the gap after it
+    return min(split(0, max(1, min(n, len(secs)))), key=height)
 
 
 CSS = b"""

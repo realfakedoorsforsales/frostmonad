@@ -65,6 +65,7 @@ FAMILIES = [
     ("Touchpad", r"libinput", r"libinput10|libinput-bin"),
     ("fwupd", r"fwupd|libfwupd", r"fwupd"),
 ]
+MAIN = {name: main for name, _, main in FAMILIES}   # the package whose version stands for each
 
 # Kernel messages that mean trouble however often they were there before.
 SERIOUS = [
@@ -157,8 +158,7 @@ class Packages:
 
     def stands_for(self, name):
         """The installed package whose version is the family's."""
-        pattern = next(p for n, _, p in FAMILIES if n == name)
-        found = [p for p in self.version if pattern and re.fullmatch(pattern, p)]
+        found = [p for p in self.version if MAIN[name] and re.fullmatch(MAIN[name], p)]
         return max(found, key=lambda p: numbers(self.version[p]), default=None)
 
     def newer(self, name):
@@ -214,9 +214,9 @@ def recommended(packages, quick):
     return newest
 
 
-def changes():
-    """Driver packages that changed, newest first: {when, name, old, new}.
-    From apt's own log; one line a day for each family."""
+def apt_log():
+    """(day, time, what was done, package, its versions) for each package in
+    apt's own log, CHANGE_DAYS back."""
     blocks = []
     for path in glob.glob(str(ROOT / "var/log/apt/history.log*")):
         if time.time() - mtime(path) > (CHANGE_DAYS + 31) * DAY:
@@ -226,7 +226,6 @@ def changes():
                 blocks += f.read().split("\n\n")
         except (OSError, EOFError):
             continue
-    found = {}
     for block in blocks:
         start = re.search(r"Start-Date: (\S+)\s+(\S+)", block)
         if not start:
@@ -236,29 +235,36 @@ def changes():
             continue
         for what, items in re.findall(r"(?m)^(Install|Upgrade|Downgrade|Remove|Purge): (.*)$", block):
             for package, versions in re.findall(r"([^\s,]+?)(?::\w+)? \(([^)]*)\)", items):
-                name, vs = family(package), [v for v in versions.split(", ") if v != "automatic"]
-                if not name or not vs:
-                    continue
-                kernel = re.fullmatch(r"linux-image-(\d\S*?)(-[a-z]+)?", package)
-                old, new = ("", kernel[1] if kernel else vs[0]) if what == "Install" else (vs[0], vs[-1])
-                if what in ("Remove", "Purge"):
-                    if name != "NVIDIA" or not re.match(r"nvidia-driver", package):
-                        continue       # old kernels going are no news
-                    new = "removed"
-                if name == "Kernel" and not kernel or package.startswith("linux-") and name == "NVIDIA":
-                    continue           # its image says it; the rest follows, NVIDIA's modules too
-                if what == "Install" and not kernel and not re.match(r"nvidia-driver", package):
-                    continue           # one more library of what was there
-                # the best line of the day: the package that stands for it, then a real step
-                main = next(p for n, _, p in FAMILIES if n == name)
-                rank = (bool(main and re.fullmatch(main, package)), short(old) != short(new), new != "removed", when)
-                key = (start[1], name)
-                if key not in found or rank > found[key][0]:
-                    if not kernel:
-                        old, new = between(old, new)
-                    if not rank[0] and name in ("Sound", "Mesa", "Firmware files"):   # several projects in one
-                        new += f" ({package})"
-                    found[key] = (rank, {"when": when, "name": name, "old": old, "new": new})
+                yield start[1], when, what, package, [v for v in versions.split(", ") if v != "automatic"]
+
+
+def changes():
+    """Driver packages that changed, newest first: {when, name, old, new};
+    one line a day for each family."""
+    found = {}
+    for date, when, what, package, versions in apt_log():
+        name = family(package)
+        if not name or not versions:
+            continue
+        kernel, nvidia = re.fullmatch(r"linux-image-(\d\S*?)(-[a-z]+)?", package), package.startswith("nvidia-driver")
+        old, new = ("", kernel[1] if kernel else versions[0]) if what == "Install" else (versions[0], versions[-1])
+        if what in ("Remove", "Purge"):
+            if not nvidia:
+                continue       # old kernels going are no news
+            new = "removed"
+        if name == "Kernel" and not kernel or package.startswith("linux-") and name == "NVIDIA":
+            continue           # its image says it; the rest follows, NVIDIA's modules too
+        if what == "Install" and not kernel and not nvidia:
+            continue           # one more library of what was there
+        # the best line of the day: the package that stands for it, then a real step
+        rank = (bool(MAIN[name] and re.fullmatch(MAIN[name], package)), short(old) != short(new), new != "removed", when)
+        key = (date, name)
+        if key not in found or rank > found[key][0]:
+            if not kernel:
+                old, new = between(old, new)
+            if not rank[0] and name in ("Sound", "Mesa", "Firmware files"):   # several projects in one
+                new += f" ({package})"
+            found[key] = (rank, {"when": when, "name": name, "old": old, "new": new})
     late = sorted((c for _, c in found.values()), key=lambda c: -c["when"])
     images = [c for c in late if c["name"] == "Kernel"]
     for c, before in zip(images, images[1:]):   # each kernel is a new package: apt doesn't say what it follows
@@ -275,9 +281,10 @@ def after(changed, t):
 # --- the kernel's log --------------------------------------------------------
 
 def journal(*args):
-    """[(time, boot, message)], oldest first."""
+    """[(time, boot, message)] of the last LOG_DAYS, oldest first."""
     lines = []
-    for line in run("journalctl", "--no-pager", "-o", "json", "--output-fields=MESSAGE,_BOOT_ID", *args).splitlines():
+    for line in run("journalctl", "--no-pager", "-o", "json", "--output-fields=MESSAGE,_BOOT_ID", f"--since=-{LOG_DAYS}days",
+                    *args).splitlines():
         try:
             j = json.loads(line)
             m = j.get("MESSAGE") or ""
@@ -354,16 +361,17 @@ def serious(log, sessions, changed):
 
 def cut_short(sessions):
     """Sessions that ended without a shutdown: frozen, or the power went."""
-    clean = {b for _, b, _ in journal(f"--since=-{LOG_DAYS}days", "SYSLOG_IDENTIFIER=systemd-shutdown", "+",
-                                      "SYSLOG_IDENTIFIER=systemd-journald", "-g", "systemd-shutdow|remaining processes")}
+    clean = {b for _, b, _ in journal("SYSLOG_IDENTIFIER=systemd-shutdown", "+", "SYSLOG_IDENTIFIER=systemd-journald",
+                                      "-g", "systemd-shutdow|remaining processes")}
     if not clean:
         return []       # this log doesn't say
-    late = [(t, k) for b, t, k in sessions[:-1][-10:] if b not in clean]
+    ended = sessions[:-1][-10:]
+    late = [(t, k) for b, t, k in ended if b not in clean]
     if not late:
         return [health("shutdowns", "The last sessions all shut down cleanly", "ok")]
     t, k = late[-1]
     recent = time.time() - t < NEW_DAYS * DAY
-    return [health(f"cut short {day(t)}", f"{len(late)} of the last {len(sessions[:-1][-10:])} sessions ended without a shutdown",
+    return [health(f"cut short {day(t)}", f"{len(late)} of the last {len(ended)} sessions ended without a shutdown",
                    "warn" if recent else "info", f"the last one began {day(t)}, kernel {k}: a freeze, or the power went")]
 
 
@@ -469,19 +477,17 @@ def bare(kernel):
     return re.sub(r"-[a-z]+$", "", kernel)
 
 
+def family_row(packages, group, name, about):
+    """[its row], or [] where none of the family is installed."""
+    installed, late = packages.newer(about)
+    if not installed:
+        return []
+    old, new = between(installed, late) if late else (short(installed), "")
+    return [version_row(group, name, old, new, "new" if late else "ok", about=about)]
+
+
 def driver_rows(packages, best):
     rows = []
-
-    def add(name, about):
-        """late: the newest, or None: nothing newer."""
-        installed, late = packages.newer(about)
-        if not installed:
-            return
-        if late:
-            installed, late = between(installed, late)
-        rows.append(version_row("Drivers", name, installed if late else short(installed), late or "", "new" if late else "ok",
-                                about=about))
-
     now, have = running(), kernels()
     installed, late = packages.newer("Kernel")
     if late:
@@ -507,9 +513,9 @@ def driver_rows(packages, best):
                                     about="NVIDIA"))
         else:
             rows.append(version_row("Drivers", "NVIDIA", shown, "", "ok" if package else "info", about="NVIDIA"))
-    add("AMD graphics (Mesa)" if "0x1002" in makes else "Graphics (Mesa)", "Mesa")
-    for name in ("X server", "Sound", "Bluetooth", "Touchpad"):
-        add({"Sound": "Sound (PipeWire)", "Bluetooth": "Bluetooth (BlueZ)"}.get(name, name), name)
+    for name, about in (("AMD graphics (Mesa)" if "0x1002" in makes else "Graphics (Mesa)", "Mesa"), ("X server", "X server"),
+                        ("Sound (PipeWire)", "Sound"), ("Bluetooth (BlueZ)", "Bluetooth"), ("Touchpad", "Touchpad")):
+        rows += family_row(packages, "Drivers", name, about)
     for package in best or {}:
         if package not in packages.version and not re.match(r"nvidia-|linux-", package):   # Broadcom's Wi-Fi
             rows.append(version_row("Drivers", package, "none", short(best[package]), "best"))
@@ -559,10 +565,7 @@ def firmware_rows(packages, devices, updates):
         rows.append(version_row("Firmware", "BIOS", f"{bios.split('.')[-1] if '.' in bios else bios} ({date})", late, "new" if late else "info",
                                 "" if late else "see the maker's support page"))
     rows += microcode(packages)
-    installed, late = packages.newer("Firmware files")
-    if installed:
-        old, new = between(installed, late) if late else (short(installed), "")
-        rows.append(version_row("Firmware", "Firmware files", old, new, "new" if late else "ok", about="Firmware files"))
+    rows += family_row(packages, "Firmware", "Firmware files", "Firmware files")
     for path in SYS.glob("bus/pci/devices/*/vbios_version"):
         rows.append(version_row("Firmware", "AMD graphics BIOS", read(path), "", "info"))
     for path in ROOT.glob("proc/driver/nvidia/gpus/*/information"):
@@ -580,23 +583,24 @@ def firmware_rows(packages, devices, updates):
 
 
 def disks():
-    found = []
-    for path in run("busctl", "--system", "--list", "tree", "org.freedesktop.UDisks2").split():
+    udisks, found = "org.freedesktop.UDisks2", []
+
+    def ask(path, how, interface, *what):
+        return ask_json("busctl", "--system", "--json=short", how, udisks, path, f"{udisks}.{interface}", *what)
+    for path in run("busctl", "--system", "--list", "tree", udisks).split():
         if "/drives/" not in path:
             continue
-        ask = ["busctl", "--system", "--json=short"]
-        end = ["org.freedesktop.UDisks2", path]
-        model = ask_json(*ask, "get-property", *end, "org.freedesktop.UDisks2.Drive", "Model").get("data", "Disk")
-        nvme = ask_json(*ask, "call", *end, "org.freedesktop.UDisks2.NVMe.Controller", "SmartGetAttributes", "a{sv}", "0").get("data")
+        model = ask(path, "get-property", "Drive", "Model").get("data", "Disk")
+        nvme = ask(path, "call", "NVMe.Controller", "SmartGetAttributes", "a{sv}", "0").get("data")
         if nvme:
             now = {k: v.get("data") for k, v in nvme[0].items()}
-            warned = ask_json(*ask, "get-property", *end, "org.freedesktop.UDisks2.NVMe.Controller", "SmartCriticalWarning").get("data")
+            warned = ask(path, "get-property", "NVMe.Controller", "SmartCriticalWarning").get("data")
             used, spare, errors = now.get("percent_used", 0), now.get("avail_spare", 100), now.get("media_errors", 0)
             bad = warned or errors or spare <= now.get("spare_thresh", 0)
             found.append(health(f"disk {model}", f"{model}: {used}% worn, {spare}% spare, {errors} read errors",
                                 "bad" if bad else "warn" if used >= 80 else "ok", " ".join(warned or [])))
             continue
-        failing = ask_json(*ask, "get-property", *end, "org.freedesktop.UDisks2.Drive.Ata", "SmartFailing").get("data")
+        failing = ask(path, "get-property", "Drive.Ata", "SmartFailing").get("data")
         if failing is not None:
             found.append(health(f"disk {model}", f"{model}: {'says it is failing' if failing else 'no fault'}", "bad" if failing else "ok"))
     return found
@@ -620,14 +624,17 @@ def next_boot():
     if not have:
         return []
     new, found = have[0], []
-    missing = [what for what, there in (("boot image", (ROOT / f"boot/initrd.img-{new}").exists()),
-                                        ("NVIDIA driver", not nvidia or has_nvidia(new))) if not there]
+
+    def lacks(kernel):
+        return [what for what, there in (("boot image", (ROOT / f"boot/initrd.img-{kernel}").exists()),
+                                         ("NVIDIA driver", not nvidia or has_nvidia(kernel))) if not there]
+    missing = lacks(new)
     if missing:
         found.append(health(f"next boot {missing}", f"Next start: kernel {bare(new)} has no {' and no '.join(missing)}", "bad",
                             "don't restart before xm-drivers update, or start the older kernel"))
     else:
         found.append(health("next boot", f"Next start: kernel {bare(new)} is complete", "ok"))
-    whole = [k for k in have[1:] if (ROOT / f"boot/initrd.img-{k}").exists() and (not nvidia or has_nvidia(k))]
+    whole = [k for k in have[1:] if not lacks(k)]
     found.append(health("fallback", f"To fall back on: kernel {bare(whole[0])}, in the boot menu" if whole else
                         "No older kernel to fall back on", "ok" if whole else "info"))
     try:
@@ -691,10 +698,9 @@ def report(quick=False):
         packages, changed = go(Packages), go(changes)
         devices = go(ask_json, "fwupdmgr", "get-devices", "--json")
         updates = go(ask_json, "fwupdmgr", "get-updates", "--json")
-        since = f"--since=-{LOG_DAYS}days"
-        log = go(journal, since, "_TRANSPORT=kernel", "-p", "warning")
-        starts = go(journal, since, "_TRANSPORT=kernel", "-p", "notice..notice", "-g", "^Linux version ")
-        errors = go(journal, since, "_TRANSPORT=kernel", "-p", "err")
+        log = go(journal, "_TRANSPORT=kernel", "-p", "warning")
+        starts = go(journal, "_TRANSPORT=kernel", "-p", "notice..notice", "-g", "^Linux version ")
+        errors = go(journal, "_TRANSPORT=kernel", "-p", "err")
         rest = [go(f) for f in (next_boot, disks, battery, without_driver, failed_services, crashes)]
         best = go(lambda: recommended(packages.result(), quick))
         sessions = boots(starts.result())
@@ -804,7 +810,7 @@ def changelog():
     for n in notes(200):
         out.append(f"=== {n['name']}: {n['package']}, {STANDS[n['state']]}\n")
         for e in n["entries"]:
-            out += [f"{e['version']}  {e['date']}".rstrip(), *(("    " if deep else "  * ") + ("- " if deep else "") + t for deep, t in e["items"]), ""]
+            out += [f"{e['version']}  {e['date']}".rstrip(), *(("    - " if deep else "  * ") + t for deep, t in e["items"]), ""]
         out += [f"... and {n['more']} more\n"] if n["more"] else []
     return page("\n".join(out) or "No changelogs.")
 

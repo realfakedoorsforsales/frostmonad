@@ -242,6 +242,7 @@ class X:
             sys.exit(f"{NAME}: cannot open the X display")
         self.root = x11.XDefaultRootWindow(self.dpy)
         self.thumb = self.atom("_XM_THUMB")
+        self.argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
 
     def atom(self, name):
         return x11.XInternAtom(self.dpy, name.encode(), 0)
@@ -265,6 +266,9 @@ class X:
             x11.XFree(data)
         return out
 
+    def set_number(self, w, prop, value):
+        x11.XChangeProperty(self.dpy, w, prop, XA_CARDINAL, 32, 0, (L * 1)(value), 1)
+
     def attributes(self, w):
         a = XWindowAttributes()
         return a if x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) else None
@@ -279,8 +283,7 @@ class X:
         pixmap = xcomposite.XCompositeNameWindowPixmap(self.dpy, w)
         if self.failed() or not pixmap:   # hidden meanwhile
             return None
-        b = 2 * a.border_width
-        return pixmap, a.width + b, a.height + b, xrender.XRenderFindVisualFormat(self.dpy, a.visual)
+        return pixmap, *outside(a)[2:], xrender.XRenderFindVisualFormat(self.dpy, a.visual)
 
     def shrink(self, pixmap, width, height, fmt, scale):
         """A new pixmap (32 bits), `scale` times the size: (pixmap, width, height)."""
@@ -289,18 +292,17 @@ class X:
     def resize(self, pixmap, width, height, fmt, want):
         """The same at the size `want`. By half (or twice) at a time: shrunk in
         one go only every fourth pixel would count, and text turned to dots."""
-        argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
         first, size = pixmap, (width, height)
         while size != want or pixmap == first:
             to = tuple(min(max(w, math.ceil(s / 2)), 2 * s) for w, s in zip(want, size))
             small = x11.XCreatePixmap(self.dpy, self.root, *to, 32)
-            src, dst = self.picture(pixmap, fmt), self.picture(small, argb)
+            src, dst = self.picture(pixmap, fmt), self.picture(small, self.argb)
             self.draw(OP_SRC, src, size, dst, (0, 0, *to))
             for p in (src, dst):
                 xrender.XRenderFreePicture(self.dpy, p)
             if pixmap != first:
                 x11.XFreePixmap(self.dpy, pixmap)
-            pixmap, size, fmt = small, to, argb
+            pixmap, size, fmt = small, to, self.argb
         return pixmap, *size
 
     def picture(self, drawable, fmt):
@@ -348,6 +350,13 @@ class X:
 def outside(a):
     """A window's place, border included."""
     return a.x, a.y, a.width + 2 * a.border_width, a.height + 2 * a.border_width
+
+
+def on_monitor(box, monitor):
+    """Is a window with this place on it, by its middle (both x, y, width, height)?"""
+    x, y = box[0] + box[2] // 2, box[1] + box[3] // 2
+    mx, my, mw, mh = monitor
+    return mx <= x < mx + mw and my <= y < my + mh
 
 
 # --- watch: the last picture of every hidden window --------------------------
@@ -419,8 +428,7 @@ class Watcher(X):
                 if a and not a.override_redirect:   # menus and pop-ups aren't on a workspace
                     self.shown(c.window)
             elif t == CONFIGURE_NOTIFY and c.window in self.pictures:
-                b = 2 * c.border_width
-                if self.pictures[c.window][1:3] != (c.width + b, c.height + b):
+                if self.pictures[c.window][1:3] != outside(c)[2:]:
                     self.shown(c.window)
             elif t == UNMAP_NOTIFY:
                 self.hidden(c.window)
@@ -475,8 +483,7 @@ def look(x):
         else:
             small = x.numbers(w, x.thumb, XA_PIXMAP)
             if len(small) == 3:   # kept larger, for the windows' view
-                small = x.shrink(*small, xrender.XRenderFindStandardFormat(x.dpy, ARGB32),
-                                 min(1, box[2] * SCALE / small[1]))
+                small = x.shrink(*small, x.argb, min(1, box[2] * SCALE / small[1]))
         spaces[on].append((box, image(x, *small) if len(small) == 3 else None, program(x, w)))
     paper = x.wallpaper()
     return x.workspace(), spaces, image(x, *x.shrink(*paper, SCALE)) if paper else None
@@ -613,7 +620,7 @@ class Spread(X):
         mine = self.atom("_XM_SPREAD")
         open_one = x11.XGetSelectionOwner(self.dpy, mine)
         if open_one:   # started again: closes it, as xmonad's mark does (an xmonad from before Alt+Q only starts this)
-            x11.XChangeProperty(self.dpy, open_one, self.toggle, XA_CARDINAL, 32, 0, (L * 1)(1), 1)
+            self.set_number(open_one, self.toggle, 1)
             x11.XCloseDisplay(self.dpy)
             return
         if self.view() == 2:
@@ -669,10 +676,8 @@ class Spread(X):
         screens = xinerama.XineramaQueryScreens(self.dpy, ctypes.byref(n))
         root = self.attributes(self.root)
         monitors = [(s.x, s.y, s.width, s.height) for s in screens[:n.value]] if screens else []
-        x, y, w, h = self.chosen.box if self.chosen else (0, 0, 0, 0)
-        at = x + w // 2, y + h // 2
-        return next((m for m in monitors if m[0] <= at[0] < m[0] + m[2] and m[1] <= at[1] < m[1] + m[3]),
-                    (0, 0, root.width, root.height))
+        box = self.chosen.box if self.chosen else (0, 0, 0, 0)
+        return next((m for m in monitors if on_monitor(box, m)), (0, 0, root.width, root.height))
 
     def area(self):
         """The part of that monitor the bar and the tray leave, hidden or not:
@@ -691,14 +696,12 @@ class Spread(X):
         window: xmonad brings them back while this is open, tell_xmonad).
         They are drawn here, so that they neither come late nor blink as the
         workspace changes, and the blurred wallpaper goes on round them."""
-        mx, my, mw, mh = self.room
         self.bars = []
         for w in self.of_type("DOCK", hidden=True):
             a = self.attributes(w)
-            x, y, width, height = outside(a)
-            if mx <= x + width // 2 < mx + mw and my <= y + height // 2 < my + mh:
+            if on_monitor(outside(a), self.room):
                 x11.XSelectInput(self.dpy, w, STRUCTURE_NOTIFY)
-                bar = Bar(w, (x, y, width, height))
+                bar = Bar(w, outside(a))
                 self.bars.append(bar)
                 if a.map_state == IS_VIEWABLE:
                     self.look_at(bar, 0)
@@ -770,11 +773,10 @@ class Spread(X):
         damage = xdamage.XDamageQueryExtension(self.dpy, ctypes.byref(base), ctypes.byref(I()))
         self.damaged = base.value if damage else -1
         # the other workspaces' windows as they looked last: X forgets that as it shows them again
-        argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
         for w, on, _ in self.windows():
             kept = self.numbers(w, self.thumb, XA_PIXMAP) if on != self.space else []
             if len(kept) == 3:
-                self.kept[w] = self.picture(kept[0], argb), tuple(kept[1:])
+                self.kept[w] = self.picture(kept[0], self.argb), tuple(kept[1:])
         self.find_bars()
         self.stage()
         self.seat()
@@ -812,8 +814,7 @@ class Spread(X):
                 pixmap, pw, ph, pf = paper
                 if shade:
                     small = self.shrink(*paper, 1 / BLUR)
-                    argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
-                    pixmap, pf = self.resize(*small, argb, (pw, ph))[0], argb
+                    pixmap, pf = self.resize(*small, self.argb, (pw, ph))[0], self.argb
                 src = self.picture(pixmap, pf)
                 xrender.XRenderComposite(self.dpy, OP_SRC, src, 0, dst, ax, ay, 0, 0, 0, 0, w, h)
                 xrender.XRenderFreePicture(self.dpy, src)
@@ -825,7 +826,6 @@ class Spread(X):
         """Its picture and the halves of it down to about the size it gets.
         kept: the last one, for a window just shown again: its program is still
         drawing the new one."""
-        argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
         got = None if kept else self.picture_of(p.id)
         p.live = bool(got)
         if got:
@@ -837,13 +837,13 @@ class Spread(X):
             thumb = self.numbers(p.id, self.thumb, XA_PIXMAP)
             if len(thumb) != 3:
                 return
-            first, w, h = self.picture(thumb[0], argb), *thumb[1:]
+            first, w, h = self.picture(thumb[0], self.argb), *thumb[1:]
         p.levels, p.stale = [(first, (w, h))], True
         scale = max(p.spot[2] / p.box[2], 0.01)
         while w / 2 >= p.box[2] * scale and h >= 2:
             w, h = math.ceil(w / 2), math.ceil(h / 2)
             half = x11.XCreatePixmap(self.dpy, self.root, w, h, 32)
-            p.levels.append((self.picture(half, argb), (w, h)))
+            p.levels.append((self.picture(half, self.argb), (w, h)))
 
     def refresh(self, p):
         """The halves anew: the window drew something."""
@@ -892,7 +892,7 @@ class Spread(X):
             self.focus(p.id)
 
     def focus(self, w):
-        x11.XChangeProperty(self.dpy, w, self.go, XA_CARDINAL, 32, 0, (L * 1)(1), 1)
+        self.set_number(w, self.go, 1)
 
     def loop(self):
         due = time.monotonic()
@@ -968,11 +968,9 @@ class Spread(X):
     def elsewhere(self):
         """Are the windows of the workspace you are on now on another monitor?
         Asked when there were none here to tell (in_view)."""
-        x, y, w, h = self.room
         now = self.workspace()
         there = [outside(a) for _, on, a in self.windows() if on == now and a.map_state == IS_VIEWABLE]
-        return bool(there) and not any(x <= wx + ww // 2 < x + w and y <= wy + wh // 2 < y + h
-                                       for wx, wy, ww, wh in there)
+        return bool(there) and not any(on_monitor(box, self.room) for box in there)
 
     def arrived(self):
         self.passed.clear()
@@ -1000,9 +998,7 @@ class Spread(X):
             active = self.active()
             if active and self.numbers(active, self.atom("_NET_WM_DESKTOP"), XA_CARDINAL) == [self.workspace()]:
                 self.focus(active)   # not the one the mouse is over
-        opacity = round(0xffffffff * FADE_TOP * (1 - gone))
-        x11.XChangeProperty(self.dpy, self.win, self.atom("_NET_WM_WINDOW_OPACITY"), XA_CARDINAL, 32, 0,
-                            (L * 1)(opacity), 1)
+        self.set_number(self.win, self.atom("_NET_WM_WINDOW_OPACITY"), round(0xffffffff * FADE_TOP * (1 - gone)))
         x11.XSync(self.dpy, 0)
 
     def frame(self, now):
@@ -1144,7 +1140,7 @@ class Spread(X):
         """Shown again, or another width (an icon more in the tray)."""
         for b in self.bars:
             if b.id == ev.window and ev.type == CONFIGURE_NOTIFY:
-                box = ev.x, ev.y, ev.width + 2 * ev.border_width, ev.height + 2 * ev.border_width
+                box = outside(ev)
                 if box != b.box:
                     b.box = box
                     if b.picture:
@@ -1246,9 +1242,9 @@ def ring_view():
 
     def monitor_of(windows):
         """The monitor a workspace was last on: where its windows are."""
-        for (x, y, w, h), _, _ in windows:
+        for box, _, _ in windows:
             for m in monitors:
-                if m.x <= x + w // 2 < m.x + m.width and m.y <= y + h // 2 < m.y + m.height:
+                if on_monitor(box, (m.x, m.y, m.width, m.height)):
                     return m
         return g
 

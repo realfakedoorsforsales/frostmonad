@@ -548,7 +548,8 @@ class Watcher:
                 pass   # no sign, then
         other = x11.XGetSelectionOwner(self.dpy, sel)
         if other:
-            if self.number(other, code_of) == code:
+            theirs = self.prop(other, code_of, kind=XA_CARDINAL)
+            if theirs and theirs[0] & 0xffffffff == code:
                 return False   # another copy runs
             log("another copy runs older code: taking over")
             x11.XKillClient(self.dpy, other)   # its puffs go with it; clear_stale does its marks
@@ -558,12 +559,17 @@ class Watcher:
         x11.XSetSelectionOwner(self.dpy, sel, win, 0)
         return x11.XGetSelectionOwner(self.dpy, sel) == win
 
-    def number(self, w, atom):
-        """A property's first number, None without one."""
+    def prop(self, w, atom, most=1, kind=0, bits=32):
+        """A property: a list of its numbers (bits=8: its bytes), from the first
+        `most` x 32 bits of it, empty if it is of another kind or format; None
+        without one."""
         typ, fmt, n, after, data = L(), I(), L(), L(), P()
-        ok = x11.XGetWindowProperty(self.dpy, w, atom, 0, 1, 0, XA_CARDINAL, ctypes.byref(typ), ctypes.byref(fmt),
+        ok = x11.XGetWindowProperty(self.dpy, w, atom, 0, most, 0, kind, ctypes.byref(typ), ctypes.byref(fmt),
                                     ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
-        value = ctypes.cast(data, ctypes.POINTER(L))[0] & 0xffffffff if ok == 0 and data and n.value else None
+        value = None
+        if ok == 0 and typ.value:
+            size = n.value if fmt.value == bits else 0
+            value = ctypes.string_at(data, size) if bits == 8 else ctypes.cast(data, ctypes.POINTER(L))[:size]
         if data:
             x11.XFree(data)
         return value
@@ -571,15 +577,8 @@ class Watcher:
     def marked(self, w):
         """_XM_LOADING: 1 bar or tray (a pane, then fades in), 2 glass (fades in), 3 plain frost first,
         4 the same till the terminal's program has drawn, 5 till Claude's page is there, None."""
-        typ, fmt, n, after, data = L(), I(), L(), L(), P()
-        ok = x11.XGetWindowProperty(self.dpy, w, self.mark, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
-                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
-        value = None
-        if ok == 0 and typ.value != 0:
-            value = ctypes.cast(data, ctypes.POINTER(ctypes.c_long))[0] if data and n.value else 1
-        if data:
-            x11.XFree(data)
-        return value
+        value = self.prop(w, self.mark)
+        return None if value is None else (value or [1])[0]
 
     def detail(self, w, enough=None):
         """cells() of what the window shows now; None if it can't be read."""
@@ -618,21 +617,21 @@ class Watcher:
                 self.log[w].add("ghost" if w in self.ghosts else "page")
             log(f"  page {w:#x}")
 
-    def name(self, w):
+    def class_of(self, w):
+        """WM_CLASS: (its name, its class), empty without them."""
         hint = XClassHint()
-        if not x11.XGetClassHint(self.dpy, w, ctypes.byref(hint)):
-            return "?"
-        name = (hint.res_class or b"?").decode(errors="replace")
-        return name.replace("\n", " ")[:40]
+        x11.XGetClassHint(self.dpy, w, ctypes.byref(hint))
+        both = hint.res_name or b"", hint.res_class or b""
+        for copy in (P * 2).from_buffer(hint):   # X's, made for us each time
+            if copy:
+                x11.XFree(copy)
+        return both
+
+    def name(self, w):
+        return (self.class_of(w)[1] or b"?").decode(errors="replace").replace("\n", " ")[:40]
 
     def text(self, w, atom):
-        typ, fmt, n, after, data = L(), I(), L(), L(), P()
-        ok = x11.XGetWindowProperty(self.dpy, w, atom, 0, 1024, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
-                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
-        value = ctypes.string_at(data, n.value).decode(errors="replace") if ok == 0 and data and fmt.value == 8 else ""
-        if data:
-            x11.XFree(data)
-        return value
+        return (self.prop(w, atom, 1024, bits=8) or b"").decode(errors="replace")
 
     def private(self, w):
         return self.text(w, self.wm_name).endswith(PRIVATE)
@@ -656,50 +655,38 @@ class Watcher:
         if opening:
             opening.write(self.detail(w) if look else None)
 
+    def windows(self):
+        """Every top-level window, bottom to top."""
+        root, parent, kids, n = L(), L(), P(), U()
+        if not x11.XQueryTree(self.dpy, self.root, ctypes.byref(root), ctypes.byref(parent),
+                              ctypes.byref(kids), ctypes.byref(n)) or not kids:
+            return []
+        out = ctypes.cast(kids, ctypes.POINTER(L))[:n.value]
+        x11.XFree(kids)
+        return out
+
     def lowest_popup(self):
         """Of dunst's pop-ups on screen (None: none): panes go under it."""
-        root, parent, kids, n, found = L(), L(), P(), U(), None
-        if x11.XQueryTree(self.dpy, self.root, ctypes.byref(root), ctypes.byref(parent),
-                          ctypes.byref(kids), ctypes.byref(n)) and kids:
-            a = XWindowAttributes()
-            for w in ctypes.cast(kids, ctypes.POINTER(L))[:n.value]:   # bottom to top
-                if (x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) and a.override_redirect
-                        and a.map_state == IS_VIEWABLE and self.is_dock(w, self.type_popup)):
-                    found = w
-                    break
-            x11.XFree(kids)
-        return found
+        a = XWindowAttributes()
+        for w in self.windows():
+            if (x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) and a.override_redirect
+                    and a.map_state == IS_VIEWABLE and self.is_dock(w, self.type_popup)):
+                return w
+        return None
 
     def is_dock(self, w, kind=None):
         """_NET_WM_WINDOW_TYPE_DOCK (or kind): the bar or the tray."""
-        typ, fmt, n, after, data = L(), I(), L(), L(), P()
-        ok = x11.XGetWindowProperty(self.dpy, w, self.wm_type, 0, 8, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
-                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
-        found = ok == 0 and bool(data) and (kind or self.type_dock) in ctypes.cast(data, ctypes.POINTER(L))[:n.value]
-        if data:
-            x11.XFree(data)
-        return found
+        return (kind or self.type_dock) in (self.prop(w, self.wm_type, 8) or [])
 
     def closed(self, w):
         """A dock closing (gone, or marked _XM_CLOSING by xm-bar), not hiding."""
         if not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(XWindowAttributes())):
             return True
-        typ, fmt, n, after, data = L(), I(), L(), L(), P()
-        ok = x11.XGetWindowProperty(self.dpy, w, self.closing, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
-                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
-        if data:
-            x11.XFree(data)
-        return ok == 0 and typ.value != 0
+        return self.prop(w, self.closing) is not None
 
     def state(self, w):
         """WM_STATE: 1 normal (xmonad shows it), 3 iconic (xmonad hid it), None."""
-        typ, fmt, n, after, data = L(), I(), L(), L(), P()
-        ok = x11.XGetWindowProperty(self.dpy, w, self.wm_state, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
-                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
-        value = ctypes.cast(data, ctypes.POINTER(ctypes.c_long))[0] if ok == 0 and data and n.value else None
-        if data:
-            x11.XFree(data)
-        return value
+        return (self.prop(w, self.wm_state) or [None])[0]
 
     def track(self, w):
         """Remembers where a window xmonad shows is, for its puff on closing."""
@@ -711,15 +698,13 @@ class Watcher:
         x11.XSelectInput(self.dpy, w, PROPERTY_CHANGE)
         if self.glass(w):
             return   # fades itself out
-        b = a.border_width
-        self.managed[w] = (a.x, a.y, a.width + 2 * b, a.height + 2 * b)
+        self.managed[w] = outside(a)
         if self.is_dock(w):
             self.docks.add(w)
 
     def glass(self, w):
         """The help window or the net panel."""
-        hint = XClassHint()
-        return bool(x11.XGetClassHint(self.dpy, w, ctypes.byref(hint))) and hint.res_name in GLASS
+        return self.class_of(w)[0] in GLASS
 
     def watch_hidden(self, w, withdrawn=False):
         """A glass window on a workspace left behind: Alt+/ brings it back
@@ -730,6 +715,15 @@ class Watcher:
             return
         if withdrawn or (self.state(w) == WM_STATE_ICONIC and self.glass(w)):
             self.damage_of[w] = xdamage.XDamageCreate(self.dpy, w, DAMAGE_REPORT_RAW_RECTANGLES)
+
+    def see_through(self, x, y, width, height, hint, colour=0):
+        """A see-through window of ours, clear or of a premultiplied colour; not shown yet."""
+        at = XSetWindowAttributes(colormap=self.colormap, background_pixel=colour, border_pixel=0, override_redirect=1)
+        win = x11.XCreateWindow(self.dpy, self.root, x, y, width, height, 0, 32, 1, self.argb.visual,
+                                CW_BACK_PIXEL | CW_BORDER_PIXEL | CW_OVERRIDE_REDIRECT | CW_COLORMAP,
+                                ctypes.byref(at))
+        x11.XSetClassHint(self.dpy, win, ctypes.byref(hint))
+        return win
 
     def puff(self, geometry, opening=False):
         """A frost pane where a window closed, faded out by puff_step (or where
@@ -749,15 +743,9 @@ class Watcher:
                         p[0] = None
                 x11.XDestroyWindow(self.dpy, old)
         r, g, b, alpha = PUFF_TINT
-        at = XSetWindowAttributes()
-        at.colormap, at.border_pixel, at.override_redirect = self.colormap, 0, 1
-        at.background_pixel = (int(alpha * 255) << 24 | int(r * alpha * 255) << 16
-                               | int(g * alpha * 255) << 8 | int(b * alpha * 255))   # premultiplied
-        win = x11.XCreateWindow(self.dpy, self.root, x, y, max(1, w), max(1, h), 0, 32, 1, self.argb.visual,
-                                CW_BACK_PIXEL | CW_BORDER_PIXEL | CW_OVERRIDE_REDIRECT | CW_COLORMAP,
-                                ctypes.byref(at))
-        hint = XClassHint(b"xm-puff", b"xm-puff")
-        x11.XSetClassHint(self.dpy, win, ctypes.byref(hint))
+        win = self.see_through(x, y, max(1, w), max(1, h), XClassHint(b"xm-puff", b"xm-puff"),
+                               int(alpha * 255) << 24 | int(r * alpha * 255) << 16
+                               | int(g * alpha * 255) << 8 | int(b * alpha * 255))
         self.set_opacity(win, 0 if opening else PUFF_START)
         popup = self.lowest_popup()
         if popup:   # else it is on top already, as a new window
@@ -790,8 +778,7 @@ class Watcher:
         a = XWindowAttributes()
         if not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)):
             return
-        b = 2 * a.border_width
-        place = (a.x, a.y, a.width + b, a.height + b)
+        place = outside(a)
         if any(inside(place, self.managed[d]) for d in self.docks
                if d != w and d in self.managed and d not in self.frosted and d not in self.opening):
             self.opening[w] = [None, time.monotonic() - PUFF]
@@ -856,12 +843,7 @@ class Watcher:
         width, height = sw + 2 * SIGN_ROOM, sh + 2 * SIGN_ROOM
         if width > a.width or height > a.height:
             return
-        at = XSetWindowAttributes()
-        at.colormap, at.override_redirect = self.colormap, 1   # background and border: clear
-        win = x11.XCreateWindow(self.dpy, self.root, 0, 0, width, height, 0, 32, 1, self.argb.visual,
-                                CW_BACK_PIXEL | CW_BORDER_PIXEL | CW_OVERRIDE_REDIRECT | CW_COLORMAP,
-                                ctypes.byref(at))
-        x11.XSetClassHint(self.dpy, win, ctypes.byref(XClassHint(b"xm-sign", b"xm-sign")))
+        win = self.see_through(0, 0, width, height, XClassHint(b"xm-sign", b"xm-sign"))
         xext.XShapeCombineRectangles(self.dpy, win, SHAPE_INPUT, 0, 0, None, 0, SHAPE_SET, 0)   # clicks pass
         surface = self.cairo.ImageSurface(self.cairo.FORMAT_ARGB32, width, height)
         behind = patch(self.cairo, width, height, SIGN_SOFT, PUFF_TINT[:3], SIGN_PATCH)
@@ -940,17 +922,19 @@ class Watcher:
         if damage:
             xdamage.XDamageDestroy(self.dpy, damage)
 
+    def drop_progress(self, w):
+        """How far its program has drawn: no longer of use, unfrosted, hidden or gone."""
+        for known in (self.covered, self.pages, self.paged):
+            known.pop(w, None)
+        for known in (self.programs, self.ghosts, self.unpainted):
+            known.discard(w)
+
     def unfrost(self, w, why, fade=True):
         """Fades the frost away, or a glass window in (or ends it at once: fade=False)."""
         glass = self.frosted.pop(w, [None, None, False])[2]
         self.sign_at.pop(w, None)
         start = self.cover(w, time.monotonic())
-        self.covered.pop(w, None)
-        self.programs.discard(w)
-        self.pages.pop(w, None)
-        self.paged.pop(w, None)
-        self.ghosts.discard(w)
-        self.unpainted.discard(w)
+        self.drop_progress(w)
         if w in self.log:
             self.log[w].add(why.split(",")[0])
             if fade:
@@ -981,13 +965,9 @@ class Watcher:
     def leave(self, w):
         """Hidden while frosted: the mark stays, for when it is back."""
         cap = (GHOST_CAP if w in self.ghosts else PAGE_CAP) if w in self.paged else self.cap(w)
-        self.ghosts.discard(w)
-        self.unpainted.discard(w)
         self.away[w] = self.frosted.pop(w)[0], cap
         self.drop_sign(w)   # back in time, it starts over
-        for of in (self.covered, self.pages, self.paged):
-            of.pop(w, None)
-        self.programs.discard(w)
+        self.drop_progress(w)
         self.set_opacity(w, COVER)
         if w in self.log:
             self.log[w].add("hidden")
@@ -1068,15 +1048,11 @@ class Watcher:
 
     def clear_stale(self):
         """Marks left by a copy that died: off every top-level window."""
-        root, parent, kids, n = L(), L(), P(), U()
-        if x11.XQueryTree(self.dpy, self.root, ctypes.byref(root), ctypes.byref(parent),
-                          ctypes.byref(kids), ctypes.byref(n)) and kids:
-            for w in ctypes.cast(kids, ctypes.POINTER(L))[:n.value]:
-                if self.marked(w):
-                    self.unfrost(w, "left by an earlier copy", fade=False)
-                self.track(w)   # already open: puffs when it closes too
-                self.watch_hidden(w)
-            x11.XFree(kids)
+        for w in self.windows():
+            if self.marked(w):
+                self.unfrost(w, "left by an earlier copy", fade=False)
+            self.track(w)   # already open: puffs when it closes too
+            self.watch_hidden(w)
 
     def handle(self, ev):
         t = ev.type
@@ -1089,8 +1065,7 @@ class Watcher:
         elif t == CONFIGURE_NOTIFY:
             c = ev.xconfigure
             if c.window in self.managed:
-                b = c.border_width
-                self.managed[c.window] = (c.x, c.y, c.width + 2 * b, c.height + 2 * b)
+                self.managed[c.window] = outside(c)
             if c.window in self.signs:
                 self.place_sign(c.window)
         elif t == PROPERTY_NOTIFY:
@@ -1194,15 +1169,9 @@ class Watcher:
                 self.unmapped.pop(w, None)
                 self.frosted.pop(w, None)
                 self.away.pop(w, None)
-                self.covered.pop(w, None)
-                self.programs.discard(w)
-                self.pages.pop(w, None)
-                self.paged.pop(w, None)
-                self.ghosts.discard(w)
-                self.unpainted.discard(w)
+                self.drop_progress(w)
                 self.bars.discard(w)
                 self.fading.pop(w, None)
-                self.drop_sign(w)
                 self.forget(w)
             if t == UNMAP_NOTIFY:
                 self.watch_hidden(w)
@@ -1281,6 +1250,11 @@ class Watcher:
                 return min(shown + CAP, last + QUIET)
             return min(shown + CAP, last + GLASS_QUIET if glass else max(shown + least, last + QUIET))
         return {w: due(w, *f) for w, f in self.frosted.items()}
+
+
+def outside(a):
+    """A window's place, border included."""
+    return a.x, a.y, a.width + 2 * a.border_width, a.height + 2 * a.border_width
 
 
 def inside(a, b):

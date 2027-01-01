@@ -6,6 +6,19 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.27.0 — 2027-01-01
+
+- The optional backup onto a USB drive is gone again: `xm-backup`, and `BACKUP` and `BACKUP_SKIP` in
+  `config/settings` (left in there they do nothing). What was saved still opens with restic.
+- The code went through a clean-up: the same things written once instead of several times, and what nothing used is
+  gone. Nothing looks or works differently.
+- Fixed:
+  - The USB menu: Eject for a stick pulled out while the menu was open says so (it ended without a word), and two
+    sticks with the same name and size each have their own lines (only one of them could be reached).
+  - `xm-loading` gives back the window names X hands it: it grew a little with every window, all session.
+  - At login without a wallpaper of your own, the login screen's picture is made once, not twice at the same time.
+  - No more "No such file" and "Permission denied" from the bar's scripts in the session's log.
+
 ## 1.26.0 — 2027-01-01
 
 For trying things out without harm to this computer.

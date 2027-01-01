@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs something that closing the lid shouldn't cut short: a backup, a long test.
+# Runs something that closing the lid shouldn't cut short: an upload, a long test.
 #   xm-hold WHY COMMAND [ARG...]
 # Until it ends, closing the lid locks the screen and doesn't suspend; logind
 # suspends after it, if the lid is still closed. Only the lid: Suspend in the

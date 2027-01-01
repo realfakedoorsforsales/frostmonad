@@ -96,16 +96,17 @@ LOGIN_IMAGE = Path(os.environ.get("XM_LOGIN_DIR", "/var/lib/xm-login")) / "backg
 FREE_LATE = 0.5     # our root picture outlives its use (xmobar dies reading a freed one)
 
 
-def load_logo():
-    """xm-logo, beside this script (nothing cached in ~/.local/bin)."""
+def load_script(name):
+    """One of our scripts, beside this one (nothing cached in ~/.local/bin)."""
     sys.dont_write_bytecode = True
-    loader = importlib.machinery.SourceFileLoader("xm_logo", str(Path(__file__).resolve().parent / "xm-logo"))
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_logo", loader))
+    module = name.replace("-", "_")
+    loader = importlib.machinery.SourceFileLoader(module, str(Path(__file__).resolve().parent / name))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(module, loader))
     loader.exec_module(mod)
     return mod
 
 
-xm_logo = load_logo()
+xm_logo = load_script("xm-logo")
 
 # goodbye: the session menu's entry (xm-session), what the pop-up says (the screen: xm-logo's PROMPTS), what runs
 ACTIONS = {
@@ -126,19 +127,14 @@ HELPERS = PROGRAMS + ["xmobar", "trayer", "copyq", "picom", "gammastep"]
 # --- what the welcome screen waits for (no GTK needed) ---
 
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
-x11.XOpenDisplay.restype = ctypes.c_void_p
-x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-x11.XDefaultRootWindow.restype = ctypes.c_ulong
-x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-x11.XInternAtom.restype = ctypes.c_ulong
-x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
-x11.XGetSelectionOwner.restype = ctypes.c_ulong
-x11.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-x11.XListProperties.restype = ctypes.POINTER(ctypes.c_ulong)
-x11.XListProperties.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_int)]
-x11.XFree.argtypes = [ctypes.c_void_p]
 _L, _P = ctypes.c_ulong, ctypes.c_void_p
 for _name, _res, _args in [
+    ("XOpenDisplay", _P, [ctypes.c_char_p]),
+    ("XDefaultRootWindow", _L, [_P]),
+    ("XInternAtom", _L, [_P, ctypes.c_char_p, ctypes.c_int]),
+    ("XGetSelectionOwner", _L, [_P, _L]),
+    ("XListProperties", ctypes.POINTER(_L), [_P, _L, ctypes.POINTER(ctypes.c_int)]),
+    ("XFree", ctypes.c_int, [_P]),
     ("XGetWindowProperty", ctypes.c_int, [_P, _L, _L, ctypes.c_long, ctypes.c_long, ctypes.c_int, _L,
                                           ctypes.POINTER(_L), ctypes.POINTER(ctypes.c_int),
                                           ctypes.POINTER(_L), ctypes.POINTER(_L),
@@ -404,27 +400,27 @@ def display(value):
     return re.sub(r"\.\d+$", "", value)   # :1.0 is :1
 
 
+def ours(pid, runtime):
+    """Is it of this display, and of this runtime folder (None: of any)?"""
+    mine = display(os.environ.get("DISPLAY", ""))
+    env = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0")
+    return (any(e.startswith("DISPLAY=") and display(e[8:]) == mine for e in env)
+            and (not runtime or f"XDG_RUNTIME_DIR={runtime}" in env))
+
+
 def running(wanted):
     """Which of these run as you on this display (a script's process name
     is its file name). Not another session's: a second login, the tests'
     (each test has its own runtime folder: a display number is reused once
     a test's X server stops, and a program it left started late)."""
-    uid, mine, found = os.getuid(), display(os.environ.get("DISPLAY", "")), set()
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit():
-            continue
+    uid, runtime, found = os.getuid(), os.environ.get("XDG_RUNTIME_DIR"), set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             if os.stat(f"/proc/{pid}").st_uid != uid:
                 continue
-            # bytes: the kernel cuts a name at 15 bytes, mid-character for
-            # a long non-Latin one, and that raised out of the scan
-            name = Path(f"/proc/{pid}/comm").read_bytes().decode(errors="replace").strip()
-            if name in wanted and name not in found:
-                env = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0")
-                if (any(e.startswith("DISPLAY=") and display(e[8:]) == mine for e in env)
-                        and (not runtime or f"XDG_RUNTIME_DIR={runtime}" in env)):
-                    found.add(name)
+            name = process_name(pid)
+            if name in wanted and name not in found and ours(pid, runtime):
+                found.add(name)
         except OSError:
             pass
     return found
@@ -437,8 +433,7 @@ def session_programs():
     login session): never another session's, nor yours when a test runs this
     on a hidden display. Not X, GDM's half and picom (they go with
     xmonad), nor this process and what started it."""
-    uid, mine = os.getuid(), display(os.environ.get("DISPLAY", ""))
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    uid, runtime = os.getuid(), os.environ.get("XDG_RUNTIME_DIR")
     found, parent = {}, {}
     for pid in map(int, filter(str.isdigit, os.listdir("/proc"))):
         try:
@@ -446,9 +441,7 @@ def session_programs():
             parent[pid] = int(stat[stat.rindex(")") + 2:].split()[1])
             if os.stat(f"/proc/{pid}").st_uid != uid:
                 continue
-            env = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0")
-            if (runtime and f"XDG_RUNTIME_DIR={runtime}" in env
-                    and any(e.startswith("DISPLAY=") and display(e[8:]) == mine for e in env)):
+            if runtime and ours(pid, runtime):
                 found[pid] = (stat[stat.index("(") + 1:stat.rindex(")")], Path(f"/proc/{pid}/cgroup").read_text())
         except (OSError, ValueError):
             pass
@@ -512,6 +505,8 @@ def allowed(action):
 
 
 def process_name(pid):
+    # bytes: the kernel cuts a name at 15 bytes, mid-character for
+    # a long non-Latin one, and that raised out of the scan (running)
     try:
         return Path(f"/proc/{pid}/comm").read_bytes().decode(errors="replace").strip()
     except OSError:
@@ -566,15 +561,10 @@ def welcome_background():
     if LOGIN_IMAGE.is_file():
         return ("cover", str(LOGIN_IMAGE))
     try:
-        text = (Path.home() / ".fehbg").read_text()
-        m = re.search(r"--bg-\w+\s+'((?:[^']|'\\'')+)'", text)
-        from PIL import Image, ImageEnhance, ImageFilter
-        img = Image.open(m.group(1).replace("'\\''", "'")).convert("RGB")
+        login = load_script("xm-login-image")
+        img = login.picture(login.wallpaper())
     except Exception:
         return None
-    w = max(1, round(img.width * 1080 / img.height))          # as xm-login-image makes it
-    small = img.resize((max(1, w // 8), 135), Image.BILINEAR).filter(ImageFilter.GaussianBlur(3))
-    img = ImageEnhance.Brightness(small.resize((w, 1080), Image.BILINEAR)).enhance(0.55)
     png = io.BytesIO()
     img.save(png, "PNG", compress_level=1)
     png.seek(0)
@@ -776,18 +766,19 @@ def splash_window(image, prompt, on_picture=None, frame=None, typing=False):
             d = self.win.get_display()
             ms = [d.get_monitor(i) for i in range(d.get_n_monitors())]
             primary = d.get_primary_monitor() or (ms[0] if ms else None)
-            return [m.get_geometry() for m in ms], primary.get_geometry() if primary else None
+
+            def box(m):
+                g = m.get_geometry()
+                return g.x, g.y, g.width, g.height
+            return [box(m) for m in ms], box(primary) if primary else None
 
         def picture(self):
             """The picture without and with the logo, made once: a fade's
             frames only blend them, the logo's drawing goes on the first."""
             if self.frame is None:
                 monitors, primary = self.monitors()
-                primary = (primary.x, primary.y, primary.width, primary.height) if primary else None
                 if self.bare is None:
-                    self.bare = render_picture(self.size, [(g.x, g.y, g.width, g.height)
-                                                           for g in monitors],
-                                               primary, self.image, None if typing else prompt)
+                    self.bare = render_picture(self.size, monitors, primary, self.image, None if typing else prompt)
                     if on_picture:
                         on_picture(self.bare)
                 self.frame, self.sign = add_logo(self.bare, primary, prompt, typing)
@@ -827,11 +818,11 @@ def splash_window(image, prompt, on_picture=None, frame=None, typing=False):
                 return
             self.animate("alpha", to, seconds, done, lambda t: 1 - (1 - t) ** 2)
 
-        def sketch_logo(self, to, seconds, done=None):
+        def sketch_logo(self, to, seconds, done):
             """Draws the logo (to 1) or undraws it (to 0), smooth at both
             ends and the same either way; with or without a compositor (the
             picture stays opaque)."""
-            self.animate("logo", to, seconds, done or (lambda: None), xm_logo.ease)
+            self.animate("logo", to, seconds, done, xm_logo.ease)
 
         def animate(self, attr, to, seconds, done, ease):
             start, t0 = getattr(self, attr), None
@@ -953,9 +944,9 @@ def goodbye(action):
             GLib.timeout_add_seconds(STUCK_S, stuck)
         return False
 
-    def undraw(done=None):
+    def undraw():
         splash.x.root_background(splash.bare)
-        splash.sketch_logo(0.0, xm_logo.UNDRAW_S, done)
+        splash.sketch_logo(0.0, xm_logo.UNDRAW_S, undrawn)
 
     def close_programs(done):
         """What is left of the programs, under this screen: the ones quitting
@@ -1005,9 +996,9 @@ def goodbye(action):
 
     def act():
         if xmonad and (programs or action == "logout"):
-            close_programs(lambda: undraw(undrawn))
+            close_programs(undraw)
         else:
-            undraw(undrawn)
+            undraw()
 
     def undrawn():   # returns nothing: GLib calls an idle again while it returns true
         GLib.timeout_add(int(LAST_FRAME_S * 1000), leave_xmonad if xmonad and action == "logout" else run)

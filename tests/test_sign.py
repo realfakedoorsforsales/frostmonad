@@ -154,6 +154,11 @@ class SignCase(ThroughPicom):
         self.assertLessEqual(len(out), 1, "two signs")
         return int(out[0]) if out else None
 
+    def no_sign(self, secs):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            self.assertIsNone(self.sign())
+
     def frosted(self, w):
         return self.x.prop(w.id, "_XM_LOADING") is not None
 
@@ -234,16 +239,12 @@ class SlowStart(SignCase):
 
     def test_a_window_too_small_gets_none(self):
         w = self.window(cls="Small", dialog=True, size="300x200", paint_delay=20000)
-        end = time.monotonic() + 1.3
-        while time.monotonic() < end:
-            self.assertIsNone(self.sign())
+        self.no_sign(1.3)
         self.assertTrue(self.frosted(w))
 
     def test_other_programs_only_when_they_are_slow(self):
         w = self.window(cls="Quick", paint_delay=0)
-        end = time.monotonic() + 1.3
-        while time.monotonic() < end:
-            self.assertIsNone(self.sign())
+        self.no_sign(1.3)
         self.assertFalse(self.frosted(w))
         w.close()
         start = time.monotonic()
@@ -294,9 +295,7 @@ class EveryProgram(SignCase):
     def test_a_dialog_only_when_it_is_slow(self):
         """No program starting: a file chooser had it each time."""
         w = self.window(cls="Chooser", dialog=True, size="900x700", paint_delay=0)
-        end = time.monotonic() + 1.2
-        while time.monotonic() < end:
-            self.assertIsNone(self.sign())
+        self.no_sign(1.2)
         self.assertFalse(self.frosted(w))
         w.close()
         start = time.monotonic()
@@ -388,9 +387,7 @@ class Ghosts(SignCase):
         w = self.window(cls="librewolf", role="browser", paint_delay=0)
         self.title(w, "LibreWolf Private Browsing")
         time.sleep(0.1)
-        end = time.monotonic() + 1.2
-        while time.monotonic() < end:
-            self.assertIsNone(self.sign())
+        self.no_sign(1.2)
         self.assertFalse(self.frosted(w), "held for what never comes")
         time.sleep(2.2)   # past the log's second look
         self.assertEqual(self.log_file().read_text(), before, "a private window in the log")

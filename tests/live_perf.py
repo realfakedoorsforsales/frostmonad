@@ -15,7 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
-from xmtest import BIN, REPO, cpu_share, session_cpu, wait_for
+from xmtest import BIN, REPO, cpu_share, pid_cpu, proc_stat, session_cpu, wait_for
 
 BAR_BUDGET = 0.06          # every bar script together, with the real programs
 RUNNING_BAR_BUDGET = 0.08  # xmobar and the scripts it runs, as they run now
@@ -33,26 +33,9 @@ def child_cpu():
     return r.ru_utime + r.ru_stime
 
 
-def session_of(pid):
-    stat = Path(f"/proc/{pid}/stat").read_text()
-    return int(stat[stat.rindex(")") + 2:].split()[3])
-
-
 def pid_of(pattern):
     r = subprocess.run(["pgrep", "-of", pattern], capture_output=True, text=True)
     return int(r.stdout.split()[0]) if r.stdout.strip() else None
-
-
-def pid_cpu(pids):
-    """CPU seconds used so far by these processes (and their reaped children)."""
-    total = 0
-    for pid in pids:
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
-            continue
-        total += sum(int(v) for v in stat[stat.rindex(")") + 2:].split()[11:15])
-    return total / os.sysconf("SC_CLK_TCK")
 
 
 XMOBAR, EVENTS = "^xmobar ", "/.local/bin/xm-events"   # the running copy, not the repo path
@@ -68,7 +51,7 @@ def drawing():
 def at_rest(seconds=10):
     """The desktop left alone once, for all who ask: {what: its share of a
     core}. Each its own 10 s took three times as long and said the same."""
-    counters = {what: functools.partial(session_cpu, session_of(pid))
+    counters = {what: functools.partial(session_cpu, int(proc_stat(pid)[3]))
                 for what, pid in ((XMOBAR, pid_of(XMOBAR)), (EVENTS, pid_of(EVENTS))) if pid}
     script = pid_of(PICOM)
     if script:   # it alone: picom, in its session, is in "drawing"

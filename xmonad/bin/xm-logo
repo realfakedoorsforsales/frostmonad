@@ -137,6 +137,10 @@ def purple(rgb, lighter=0.0):
     return [c / 255 + (1 - c / 255) * lighter for c in rgb]
 
 
+def letter_colour(light):
+    return purple(LOGO[0][0]) if light else (0.95, 0.95, 0.95)
+
+
 def draw_prompt(cr, sign, typed=1.0, light=False):
     """GHCi's prompt and the command, its first letters (typed: 0 to 1)."""
     text = GHCI + sign.prompt[:round(typed * len(sign.prompt))]
@@ -146,7 +150,7 @@ def draw_prompt(cr, sign, typed=1.0, light=False):
         if n < len(GHCI):
             cr.set_source_rgb(*purple(LOGO[2][0], 0 if light else 0.55))
         else:
-            cr.set_source_rgb(*(purple(LOGO[0][0]) if light else (0.95, 0.95, 0.95)))
+            cr.set_source_rgb(*letter_colour(light))
         cr.move_to(sign.left + n * sign.cell, sign.baseline)
         cr.show_text(letter)
     cr.restore()
@@ -155,25 +159,13 @@ def draw_prompt(cr, sign, typed=1.0, light=False):
 def draw_cursor(cr, sign, typed=1.0, light=False):
     cr.save()
     cr.rectangle(*cursor_box(sign, typed))
-    cr.set_source_rgb(*(purple(LOGO[0][0]) if light else (0.95, 0.95, 0.95)))
+    cr.set_source_rgb(*letter_colour(light))
     cr.fill()
     cr.restore()
 
 
 def draw_logo(cr, box):
-    left, top, lw, lh = box
-    cr.save()
-    cr.translate(left, top)
-    cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
-    for rgb, shapes in LOGO:
-        for pts in shapes:
-            cr.move_to(*pts[0])
-            for p in pts[1:]:
-                cr.line_to(*p)
-            cr.close_path()
-        cr.set_source_rgb(*purple(rgb))
-        cr.fill()
-    cr.restore()
+    draw_logo_lit(cr, box, (1.0,) * len(LOGO))
 
 
 def draw_logo_lit(cr, box, lit):

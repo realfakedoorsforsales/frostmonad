@@ -38,14 +38,15 @@ devices() {
   done < <(bluetoothctl devices "$1" 2>/dev/null)
 }
 
+popup() { # on|off
+  if [[ $1 == on ]]; then xm-notify bluetooth "$g_on  Bluetooth on"
+  else xm-notify bluetooth "$g_off  Bluetooth off"; fi
+}
+
 power() { # on|off
   [[ $1 == on ]] && rfkill unblock bluetooth 2>/dev/null || true
-  if bluetoothctl power "$1" >/dev/null; then
-    if [[ $1 == on ]]; then xm-notify bluetooth "$g_on  Bluetooth on"
-    else xm-notify bluetooth "$g_off  Bluetooth off"; fi
-  else
-    xm-notify -u critical bluetooth "$g_off  Bluetooth: could not turn $1"
-  fi
+  if bluetoothctl power "$1" >/dev/null; then popup "$1"
+  else xm-notify -u critical bluetooth "$g_off  Bluetooth: could not turn $1"; fi
   refresh >/dev/null
 }
 
@@ -107,10 +108,7 @@ case ${1:-bar} in
   refresh) refresh >/dev/null ;;
 
   toggle) if powered; then power off; else power on; fi ;;
-  notify)
-    if [[ ${2:-} == on ]]; then xm-notify bluetooth "$g_on  Bluetooth on"
-    else xm-notify bluetooth "$g_off  Bluetooth off"; fi
-    refresh >/dev/null ;;
+  notify) popup "${2:-}"; refresh >/dev/null ;;
 
   menu)
     if ! powered; then

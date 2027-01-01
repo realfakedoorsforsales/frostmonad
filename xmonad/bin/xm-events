@@ -132,21 +132,21 @@ bt_last=
 bt_connected() {   # nothing on a machine without Bluetooth: there bluetoothctl waits for good
   [[ ! -d $sys/class/bluetooth ]] || timeout 3 bluetoothctl devices Connected 2>/dev/null
 }
+bt_popups() { # devices, the ones not to tell, title
+  local line
+  while read -r line; do
+    [[ $line == Device* ]] || continue
+    grep -qxF "$line" <<<"$2" || xm-notify bluetooth "$3" "$(cut -d' ' -f3- <<<"$line")"
+  done <<<"$1"
+}
 bt_check() {
-  local bt line
+  local bt
   bt=$(bt_connected)
   [[ $bt == "$bt_last" ]] && return
-  settled || { bt_last=$bt; xm-bt refresh; return; }
-  while read -r line; do
-    [[ $line == Device* ]] || continue
-    grep -qxF "$line" <<<"$bt_last" ||
-      xm-notify bluetooth $'\U000F00B1  Connected' "$(cut -d' ' -f3- <<<"$line")"
-  done <<<"$bt"
-  while read -r line; do
-    [[ $line == Device* ]] || continue
-    grep -qxF "$line" <<<"$bt" ||
-      xm-notify bluetooth $'\U000F00AF  Disconnected' "$(cut -d' ' -f3- <<<"$line")"
-  done <<<"$bt_last"
+  if settled; then
+    bt_popups "$bt" "$bt_last" $'\U000F00B1  Connected'
+    bt_popups "$bt_last" "$bt" $'\U000F00AF  Disconnected'
+  fi
   bt_last=$bt
   xm-bt refresh   # the bar reads Bluetooth from this cache
 }
@@ -219,7 +219,7 @@ poll() {
 
   # A sysfs value, read by bash itself: a `cat` per read, twice a second,
   # was most of this loop's CPU use.
-  read_file() { REPLY=; [[ -n $1 && -r $1 ]] && read -r REPLY <"$1" 2>/dev/null; return 0; }
+  read_file() { REPLY=; [[ -n $1 && -r $1 ]] && read -r REPLY 2>/dev/null <"$1"; return 0; }
 
   # a pipe that nothing writes to: `read -t 1` on it waits a second
   local sleep_fd

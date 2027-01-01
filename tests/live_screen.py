@@ -10,9 +10,6 @@ and focus. Your wallpaper is left alone (its fade: XM_LIVE_WALLPAPER=1). Don't t
 keyboard or mouse while they run.
 """
 import ctypes
-import importlib.machinery
-import importlib.util
-import sys
 import os
 import re
 import signal
@@ -24,7 +21,7 @@ from pathlib import Path
 
 from PIL import ImageGrab, ImageStat
 
-from xmtest import BIN, Screen, Window, wait_for
+from xmtest import Screen, Window, load_script, proc_stat, wait_for
 
 MAGENTA = (255, 0, 255)   # the window behind: must never be seen
 VIDEO = (16, 48, 32)      # the fullscreen "video"
@@ -148,6 +145,15 @@ class Live(unittest.TestCase):
         self.s._run("xdotool", "set_desktop", str(ws))
         wait_for(lambda: self.s.current_ws() == ws, what=f"workspace {ws + 1}")
 
+    def window(self, **kw):
+        w = Window(self.s, **kw)
+        self.addCleanup(w.close)
+        return w
+
+    def displayed(self):
+        """How many pop-ups show."""
+        return int(subprocess.run(["dunstctl", "count", "displayed"], capture_output=True, text=True).stdout)
+
     def grab(self, box):
         return ImageGrab.grab(bbox=box, xdisplay=self.s.display)
 
@@ -211,11 +217,9 @@ class FullscreenFlash(Live):
     def test_no_flash_of_the_window_behind(self):
         self.go(self.ws_test)
         # 32-bit windows, like LibreWolf's: see-through until painted
-        behind = Window(self.s, cls="xm-live-behind", colour="ff00ff", paint_delay=0, argb=True)
-        self.addCleanup(behind.close)
+        behind = self.window(cls="xm-live-behind", colour="ff00ff", paint_delay=0, argb=True)
         # paints 150 ms after it is shown, like a browser repainting a video
-        video = Window(self.s, cls="xm-live-video", colour="103020", paint_delay=150, argb=True)
-        self.addCleanup(video.close)
+        video = self.window(cls="xm-live-video", colour="103020", paint_delay=150, argb=True)
         wait_for(lambda: self.s.desktop_of(video.id) == self.ws_test, what="test windows")
         video.fullscreen(True)
         w, h = self.size
@@ -294,8 +298,7 @@ class PicomComesBack(Live):
                 if f"DISPLAY={self.s.display}".encode() in Path(f"/proc/{p}/environ").read_bytes().split(b"\0")]
 
     def parent(self, pid):
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        return int(stat[stat.rindex(")") + 2:].split()[1])
+        return int(proc_stat(pid)[1])
 
     def never_without(self):
         if not self.picoms():
@@ -309,15 +312,14 @@ class PicomComesBack(Live):
         self.addCleanup(self.never_without)
         # 1: the kernel leaves out the core, and with it Ubuntu's crash report
         subprocess.run(["prlimit", f"--pid={old}", "--core=1:1"], check=True)
-        displayed = lambda: int(subprocess.run(["dunstctl", "count", "displayed"], capture_output=True, text=True).stdout)
         paused = subprocess.run(["dunstctl", "get-pause-level"], capture_output=True, text=True).stdout.strip() not in ("", "0")
-        before = displayed()
+        before = self.displayed()
         start = time.monotonic()
         os.kill(old, signal.SIGABRT)
         (new,) = wait_for(lambda: [p for p in self.picoms() if p != old], 10, what="picom to come back")
         print(f"\n  picom back after {time.monotonic() - start:.1f} s")
         if not paused:   # do not disturb: none shows
-            wait_for(lambda: displayed() > before, 3, what="the pop-up that says so")
+            wait_for(lambda: self.displayed() > before, 3, what="the pop-up that says so")
         self.assertEqual(self.parent(new), script, "started by something else")
         time.sleep(2)   # its first frames are the wallpaper alone
         self.assertEqual(self.picoms(), [new])
@@ -334,9 +336,6 @@ class ClaudePopups(Live):
                                          "org.freedesktop.Notifications.CloseNotification", nid],
                         capture_output=True)
 
-    def displayed(self):
-        return int(subprocess.run(["dunstctl", "count", "displayed"], capture_output=True, text=True).stdout)
-
     def test_claude_stays_while_others_close_after_2s(self):
         before = self.displayed()
         self.popup("xm-live-other")
@@ -347,21 +346,12 @@ class ClaudePopups(Live):
         self.assertEqual(self.displayed(), before + 1, "expected only Claude's pop-up still showing")
 
 
-def load_xm_kbd():
-    """xm-kbd as a module: its libX11 calls read and set the layout."""
-    loader = importlib.machinery.SourceFileLoader("xm_kbd", str(BIN / "xm-kbd"))
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_kbd", loader))
-    sys.dont_write_bytecode = True
-    loader.exec_module(mod)
-    return mod
-
-
 class KeyboardLayout(Live):
     """Super+Space (xm-kbd) with your real gb/by/ru: Xvfb holds only one
     layout, so this is the only place the switch itself is seen."""
 
     def setUp(self):
-        self.kbd = load_xm_kbd()
+        self.kbd = load_script("xm-kbd")   # its libX11 calls read and set the layout
         x = self.kbd.x11
         self.dpy = x.XOpenDisplay(None)
         ints = [ctypes.c_int() for _ in range(3)] + [ctypes.c_int(1), ctypes.c_int(0)]
@@ -430,9 +420,6 @@ class ToggledWindows(Live):
     WINDOWS = [("xm-keys", ["Alt_L", "slash"], 800), ("xm-netwatch", ["Control_L", "Alt_L", "slash"], 900),
                ("xm-theme-panel", ["Control_L", "Alt_L", "t"], 400)]
 
-    def find(self, cls):
-        return self.s._run("xdotool", "search", "--onlyvisible", "--classname", f"^{cls}$").stdout.split()
-
     def tap(self, keys):
         self.addCleanup(xtest, False, *keys)
         xtest(True, *keys)
@@ -465,14 +452,14 @@ class ToggledWindows(Live):
             with self.subTest(window=cls):
                 self.assertEqual(release_test_keys(), [], "a key was still held before the check")
                 self.tap(keys)
-                wid = int(wait_for(lambda: self.find(cls), 3, what=cls)[0])
+                wid = int(wait_for(lambda: self.s.windows(cls), 3, what=cls)[0])
                 info = self.s.info(wid)
                 corner = (info["x"], info["y"], info["x"] + 260, info["y"] + 110)   # border, first title, keycaps
                 frames = self.watch(corner, 1.2)   # GTK draws the help window ~0.4 s after it maps, then 0.2 s of fade
                 empty = [i for i, (b, content, _) in enumerate(frames) if b > 60 and content < 15]
                 self.assertEqual(empty, [], "the focus border showed around an empty window")
                 self.assertGreaterEqual(self.between([m for *_, m in frames]), 2, "no fade in: it jumped (xm-loading fades it in: is it running?)")
-                self.assertTrue(self.find(cls), "closed when the keys came up: it toggles now")
+                self.assertTrue(self.s.windows(cls), "closed when the keys came up: it toggles now")
                 info = self.s.info(wid)
                 w, h = self.size
                 self.assertGreater(info["width"], min_width)
@@ -488,9 +475,9 @@ class ToggledWindows(Live):
                 frames = self.watch(corner, 0.5)
                 xtest(False, *keys)
                 self.assertGreaterEqual(self.between([m for *_, m in frames]), 2, "no fade out: it jumped")
-                wait_for(lambda: not self.find(cls), 1, what="the next tap to close it")
+                wait_for(lambda: not self.s.windows(cls), 1, what="the next tap to close it")
                 time.sleep(0.5)
-                self.assertFalse(self.find(cls), "opened again after closing")
+                self.assertFalse(self.s.windows(cls), "opened again after closing")
 
     def test_left_on_another_workspace_it_fades_in_here(self):
         """Unmapped there, X kept none of its picture: brought straight here,
@@ -499,8 +486,8 @@ class ToggledWindows(Live):
         self.go(self.ws_away)
         self.assertEqual(release_test_keys(), [], "a key was still held before the check")
         self.tap(keys)
-        wid = int(wait_for(lambda: self.find(cls), 3, what=cls)[0])
-        self.addCleanup(lambda: self.find(cls) and self.tap(keys))
+        wid = int(wait_for(lambda: self.s.windows(cls), 3, what=cls)[0])
+        self.addCleanup(lambda: self.s.windows(cls) and self.tap(keys))
         time.sleep(1)
         self.go(self.ws_test)
         time.sleep(0.3)
@@ -513,7 +500,7 @@ class ToggledWindows(Live):
         self.assertEqual(empty, [], "the focus border showed around an empty window")
         self.assertGreaterEqual(self.between([m for *_, m in frames]), 2, "no fade in: it jumped")
         self.tap(keys)
-        wait_for(lambda: not self.find(cls), 1, what="the next tap to close it")
+        wait_for(lambda: not self.s.windows(cls), 1, what="the next tap to close it")
 
 
 class TerminatorColours(Live):
@@ -574,10 +561,8 @@ class OverFullscreen(Live):
 
     def test_over_the_video_and_back(self):
         self.go(self.ws_test)
-        tiled = Window(self.s, cls="xm-live-tiled", colour="ff00ff")
-        self.addCleanup(tiled.close)
-        video = Window(self.s, cls="xm-live-video", colour="103020")
-        self.addCleanup(video.close)
+        self.window(cls="xm-live-tiled", colour="ff00ff")
+        video = self.window(cls="xm-live-video", colour="103020")
         wait_for(lambda: self.s.prop(video.id, "_XM_LOADING") is None, 4, what="its frost to go")
         video.fullscreen(True)
         wait_for(lambda: (video.info() or {}).get("width") == self.size[0], what="fullscreen")
@@ -630,15 +615,13 @@ class SuperWindows(Live):
 
     def test_smooth_there_along_and_back(self):
         self.go(self.ws_away)
-        other = Window(self.s, cls="xm-live-other", colour="00a0a0")
-        self.addCleanup(other.close)
+        other = self.window(cls="xm-live-other", colour="00a0a0")
         wait_for(lambda: self.s.prop(other.id, "_XM_LOADING") is None, 4, what="its frost to go")
         self.go(self.ws_test)
-        one = Window(self.s, cls="xm-live-one", colour="ff00ff")
-        self.addCleanup(one.close)
+        one = self.window(cls="xm-live-one", colour="ff00ff")
         wait_for(lambda: self.s.prop(one.id, "_XM_LOADING") is None, 4, what="its frost to go")
         time.sleep(0.3)
-        spread = lambda: self.s._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-spread$").stdout.split()
+        spread = lambda: self.s.windows("xm-spread")
         self.addCleanup(lambda: spread() and self.tap("Escape"))
         start, small = self.motion(lambda: self.tap("Super_L"), MAGENTA, "Super")
         self.assertTrue(spread(), "it didn't open")
@@ -670,8 +653,7 @@ class FrostedPlaceholder(Live):
         spot = (w // 2, h // 5, w // 2 + 1, h // 5 + 1)
         seen = lambda: self.grab(spot).getpixel((0, 0))[:3]
         tint = (245, 242, 250)   # frost.glsl's TINT: plain frost till the program has drawn
-        win = Window(self.s, cls="xm-live-slow", colour="c678dd", paint_delay=1500, argb=True)
-        self.addCleanup(win.close)
+        win = self.window(cls="xm-live-slow", colour="c678dd", paint_delay=1500, argb=True)
         time.sleep(0.6)
         self.assertEqual(self.s.prop(win.id, "_XM_LOADING"), "3",
                          "not marked: is this session's xmonad the new build? (Alt+Q)")

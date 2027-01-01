@@ -42,14 +42,17 @@ memory() {
   else stop "Not enough memory free" "$((free / 1024)) GB, and it takes $((least_mb / 1024 + 1)) GB: close something"; fi
 }
 
-# name, title, more arguments for QEMU. Its exit code; what it said is in $said
+# name, title, disk, whether closing its window ends it (on|off), more arguments
+# for QEMU. If it didn't run, this says why and is the end
 machine() {
-  local name=$1 title=$2 mb cpus
-  shift 2
+  local name=$1 title=$2 disk=$3 close=$4 mb cpus said
+  shift 4
   mb=$(memory) || exit 1       # it has said why
   cpus=$(nproc) cpus=$((cpus / 2 > 0 ? cpus / 2 : 1))
   said=$(TMPDIR=/var/tmp qemu-system-x86_64 -name "$title" -accel kvm -accel tcg -cpu max -smp "$cpus" -m "$mb" \
-    -device virtio-vga -device virtio-tablet-pci -nic user,model=virtio-net-pci "$@" 2>&1 >/dev/null)
+    -device virtio-vga -device virtio-tablet-pci -nic user,model=virtio-net-pci "$@" \
+    -display "gtk,zoom-to-fit=on,window-close=$close" -drive "file=$disk,if=virtio,format=qcow2" 2>&1 >/dev/null) ||
+    stop "$name didn't run" "${said##*$'\n'}"
 }
 
 command -v qemu-system-x86_64 >/dev/null || stop "QEMU isn't installed" "sudo apt install qemu-system-x86 qemu-system-gui qemu-utils"
@@ -63,21 +66,18 @@ case ${1:-} in
     (($# == 3)) || { echo "usage: xm-vm new NAME ISO" >&2; exit 2; }
     [[ $2 =~ ^[A-Za-z0-9._-]+$ ]] || stop "$2 is no name for an image" "letters, digits, dots and dashes"
     [[ -r $3 ]] || stop "No such file" "$3"
-    [[ ! -e $images/$2.qcow2 ]] || stop "There is an image called $2 already" "xm-vm change $2 opens it"
+    disk=$images/$2.qcow2
+    [[ ! -e $disk ]] || stop "There is an image called $2 already" "xm-vm change $2 opens it"
     mkdir -p "$images"
-    qemu-img create -q -f qcow2 "$images/$2.qcow2" 40G
+    qemu-img create -q -f qcow2 "$disk" 40G
     say low "New machine: $2" "Install it, then shut it down from inside"
-    rc=0
-    machine "$2" "New $2" -display gtk,zoom-to-fit=on,window-close=off -drive "file=$images/$2.qcow2,if=virtio,format=qcow2" -cdrom "$3" -boot once=d || rc=$?
-    ((rc == 0)) || stop "$2 didn't run" "${said##*$'\n'}"
+    machine "$2" "New $2" "$disk" off -cdrom "$3" -boot once=d
     exit ;;
   change)
     (($# == 2)) || { echo "usage: xm-vm change NAME" >&2; exit 2; }
     disk=$(image "$2")
     say low "$2, to keep" "What changes in it stays. Shut it down from inside"
-    rc=0
-    machine "$2" "$2, to keep" -display gtk,zoom-to-fit=on,window-close=off -drive "file=$disk,if=virtio,format=qcow2" || rc=$?
-    ((rc == 0)) || stop "$2 didn't run" "${said##*$'\n'}"
+    machine "$2" "$2, to keep" "$disk" off
     say low "$2 is saved"
     exit ;;
   -*) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0" >&2; exit 2 ;;
@@ -102,9 +102,7 @@ if [[ -z $name ]]; then
 fi
 disk=$(image "$name")
 say low "Throwaway $name" "What changes in it is gone as its window closes"
-rc=0
 # -snapshot: what it writes goes into a file in /var/tmp that has no name from
 # the start, so nothing of it is left, whatever happens
-machine "$name" "Throwaway $name" -snapshot -display gtk,zoom-to-fit=on,window-close=on -drive "file=$disk,if=virtio,format=qcow2" 9>&- || rc=$?
-((rc == 0)) || stop "$name didn't run" "${said##*$'\n'}"
+machine "$name" "Throwaway $name" "$disk" on -snapshot 9>&-
 say low "Throwaway $name closed" "Nothing of it was kept"

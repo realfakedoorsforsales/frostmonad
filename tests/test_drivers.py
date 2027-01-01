@@ -352,6 +352,10 @@ esac\n""")
         for k in keys:
             self.x._run("xdotool", "key", k)
             time.sleep(0.05)
+        return self.ran()
+
+    def ran(self):
+        """What it ran, but for asking xm-drivers, once it has closed."""
         self.proc.wait(3)
         time.sleep(0.2)
         return [c for c in self.sb.calls() if "--json" not in c]
@@ -373,9 +377,7 @@ esac\n""")
         for y in (g["height"] - 34 - 43, g["height"] - 34):   # the last action, then Enter
             self.x._run("xdotool", "mousemove", str(g["x"] + 60), str(g["y"] + y), "click", "1")
             time.sleep(0.1)
-        self.proc.wait(3)
-        time.sleep(0.2)
-        self.assertEqual([c for c in self.sb.calls() if "--json" not in c], ["xm-drivers save"])
+        self.assertEqual(self.ran(), ["xm-drivers save"])
 
     def press(self, *keys):
         for k in keys:

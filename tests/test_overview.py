@@ -235,6 +235,14 @@ class Opened(XmonadCase):
     def exists(self):
         return self.x._run("xdotool", "search", "--classname", "^xm-overview$").stdout.split()
 
+    def grab(self):
+        return ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
+
+    def go(self, side, to):
+        """To the workspace beside (Left, Right), counted from 0."""
+        self.x.key(f"ctrl+alt+{side}")
+        wait_for(lambda: self.x.current_ws() == to, what=f"workspace {to + 1}")
+
     def ended(self):
         with open(self.sb.run_dir / "xm-overview.lock") as lock:
             try:
@@ -249,9 +257,6 @@ class View(Opened):
 
     def spread(self):
         return self.x._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-spread$").stdout.split()
-
-    def grab(self):
-        return ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
 
     def boxes(self, shot=None):
         """Where each colour is on the screen: (left, top, right, bottom)."""
@@ -306,11 +311,9 @@ class Windows(View):
     def test_all_shrink_beside_each_other(self):
         """In the order they stood, by one scale, the focused one picked, none
         of another workspace's."""
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.go("Right", 1)
         self.window(cls="Other", colour="ffff00")
-        self.x.key("ctrl+alt+Left")
-        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        self.go("Left", 0)
         time.sleep(0.2)
         full = self.boxes()
         self.open()
@@ -411,14 +414,12 @@ class Windows(View):
 
     def next_door(self):
         """Two windows on workspace 2, the focus on the cyan one."""
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.go("Right", 1)
         self.yellow = self.window(cls="Yellow", colour="ffff00")
         self.cyan = self.window(cls="Cyan", colour="00ffff")
         time.sleep(0.3)
         shot = self.grab()
-        self.x.key("ctrl+alt+Left")
-        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        self.go("Left", 0)
         time.sleep(0.3)
         return shot
 
@@ -591,8 +592,7 @@ class Windows(View):
     def test_opened_on_an_empty_workspace(self):
         """The same view with nothing in it, and it stays; the windows of the
         workspace you go to slide in. It opened all the workspaces."""
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.go("Right", 1)
         for close in (("key", "Escape"), ("key", "Super_L"), ("key", "Return"), ("mousemove", "20", "500", "click", "1")):
             with self.subTest(close=close):
                 self.open()
@@ -612,8 +612,7 @@ class Windows(View):
         self.closed()
 
     def test_two_taps_on_an_empty_workspace(self):
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.go("Right", 1)
         self.x._run("xdotool", "key", "Super_L", "sleep", "0.1", "key", "Super_L")
         w = self.opened()
         self.assertIn("Workspaces", self.x.prop(w, "WM_NAME"))
@@ -621,8 +620,7 @@ class Windows(View):
         self.assertEqual((self.find(), self.spread()), ([str(w)], []))
 
     def test_a_program_opening_on_the_empty_workspace_closes_it(self):
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.go("Right", 1)
         self.open()
         new = self.window(cls="New", colour="ffff00")
         self.closed()
@@ -721,11 +719,9 @@ class BarInView(View):
         wait_for(self.bar.mapped, what="the bar")
         self.x._run("xdotool", "windowmove", str(self.bar.id), "6", str(SCREEN[1] - 30))   # as yours
         self.at = 300, SCREEN[1] - 18
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.go("Right", 1)
         self.green = self.window(cls="Green", colour="33aa33")
-        self.x.key("ctrl+alt+Left")
-        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        self.go("Left", 0)
         self.red = self.window(cls="Red", colour="aa3333")
         self.blue = self.window(cls="Blue", colour="3333aa")
         self.blue.fullscreen()
@@ -810,8 +806,7 @@ class Overview(Opened):
         super().setUp()
         wait_for(lambda: self.x._run("xprop", "-root", "_NET_SUPPORTED").stdout, what="X")
         self.red = self.window(cls="Red", colour="aa3333")
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.go("Right", 1)
         self.green = self.window(cls="Green", colour="33aa33")
 
     def tile(self, w, d):
@@ -824,7 +819,7 @@ class Overview(Opened):
 
     def colours(self, w):
         """From the left side to the right one."""
-        shot = ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
+        shot = self.grab()
         return [shot.getpixel(self.tile(w, d)) for d in (-1, 0, 1, 2)]
 
     def edge(self, w, d):
@@ -832,7 +827,7 @@ class Overview(Opened):
         mod = script()
         width = round(SCREEN[0] * mod.SCALE)
         x, y = self.tile(w, d)
-        shot = ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
+        shot = self.grab()
         line = [shot.getpixel((round(x - width * mod.place(d, width)[1] / 2) + i, y)) for i in range(-5, 3)]
         return max(line, key=lambda c: c[2] - c[1])   # the most purple
 
@@ -859,17 +854,15 @@ class Overview(Opened):
     def test_the_picture_is_the_last_one(self):
         """At its size then, not the one it opened with: a second window
         halved Red's tile, and that one shows beside it."""
-        self.x.key("ctrl+alt+Left")
-        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        self.go("Left", 0)
         self.window(cls="Blue", colour="3333aa")
-        self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        self.go("Right", 1)
         time.sleep(0.2)
         w = self.open()
         self.x.key("Left")
         time.sleep(0.4)
         x, y = self.tile(w, 0)
-        shot = ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
+        shot = self.grab()
         self.assertEqual({shot.getpixel((x - 100, y)), shot.getpixel((x + 100, y))}, {RED, BLUE})
 
     def test_arrows_pick_and_enter_goes(self):

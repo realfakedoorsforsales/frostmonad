@@ -388,18 +388,14 @@ class Panel:
 
     # what it looks like
     def build(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        for side in ("top", "bottom"):
-            getattr(outer, f"set_margin_{side}")(20)
-        for side in ("start", "end"):
-            getattr(outer, f"set_margin_{side}")(26)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                        margin_top=20, margin_bottom=20, margin_start=26, margin_end=26)
         self.rows, self.picks, self.hours = {}, {}, {}
 
         top = Gtk.Box()
         top.pack_start(label("Night light", "title"), False, False, 8)
         # off now: Enter turns it on
-        self.on = label("off" if read(STATE).strip() == "off" else "on", "or")
-        top.pack_end(self.on, False, False, 8)
+        top.pack_end(label("off" if read(STATE).strip() == "off" else "on", "or"), False, False, 8)
         outer.pack_start(top, False, False, 4)
 
         profiles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -444,16 +440,13 @@ class Panel:
             self.add_row(times, key, line, wheel=lambda n, i=i: self.move_time(i, n))
         outer.pack_start(times, False, False, 0)
 
-        foot = Gtk.Box(spacing=16)
+        foot = Gtk.Box(spacing=16, margin_top=12, margin_start=8, margin_end=8)
         for cap, text, click in (("Enter", "keep it", self.keep), ("Esc", "put it back", self.leave)):
             line = Gtk.Box(spacing=8)
             line.pack_start(label(cap, "cap"), False, False, 0)
             line.pack_start(label(text, "desc"), False, False, 0)
             foot.pack_start(clickable(line, click=click), False, False, 0)
         foot.pack_end(label("Tab  next row   \u2190 \u2192  change", "or"), False, False, 0)
-        foot.set_margin_top(12)
-        foot.set_margin_start(8)
-        foot.set_margin_end(8)
         outer.pack_start(foot, False, False, 0)
         return outer
 

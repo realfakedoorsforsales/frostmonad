@@ -39,23 +39,6 @@ STARTUP=(
   # "nm-applet"
 )
 
-# A backup, off while this is empty: folders saved onto a USB drive each time
-# that drive is plugged in, encrypted (restic). ~ is all of your home; /etc and
-# the list of installed packages go with them. After ./install.sh pick the
-# drive, once: xm-backup setup, in a terminal.
-BACKUP=(
-  # ~
-)
-# Not these: a path, or a name wherever it is.
-BACKUP_SKIP=(
-  ~/.cache
-  ~/.local/share/Trash
-  ~/.local/share/Steam
-  node_modules
-  .venv
-  __pycache__
-)
-
 # Parts that change the system beyond this desktop. None by default; each also
 # has an option (--amd) that adds it for one run of install.sh.
 #   amd            load the amdgpu driver at boot, before the disk password

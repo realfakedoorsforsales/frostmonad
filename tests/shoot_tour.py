@@ -147,8 +147,7 @@ class Tour(Live):
         time.sleep(wait)
 
     def shown(self, name):
-        ids = self.s._run("xdotool", "search", "--onlyvisible", "--classname", f"^{name}$").stdout.split()
-        return max((self.s.info(int(i)) for i in ids), key=lambda i: i["width"], default=None)
+        return max((self.s.info(int(i)) for i in self.s.windows(name)), key=lambda i: i["width"], default=None)
 
     def scene(self):
         for i, cmd in enumerate(desktop.SHOWN, 1):

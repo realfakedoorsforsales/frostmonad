@@ -4,6 +4,7 @@ could reach your session are stubs, so these measure the scripts' own cost;
 tests/run --live (live_perf.py) measures them with the real programs.
 
 Shares are of one CPU core: 0.01 is 1%."""
+import ctypes
 import os
 import re
 import resource
@@ -13,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from xmtest import BIN, LOG_STUB, REPO, Sandbox, Xvfb, cpu_share, repo_scripts, wait_for
+from xmtest import BIN, LOG_STUB, REPO, Sandbox, Window, Xvfb, cpu_share, load_script, repo_scripts, wait_for
 
 # GTK alone takes ~0.2 s of CPU to load; a start that quits early takes ~0.05
 EARLY_QUIT_CPU = 0.12
@@ -227,7 +228,7 @@ class Pollers(unittest.TestCase):
     """xm-events and xm-xwatch run for the whole session."""
 
     def setUp(self):
-        self.sb = Sandbox(real=["xm-events", "xm-xwatch"])
+        self.sb = Sandbox(real=["xm-events", "xm-xwatch", "xm-loading", "xm-overview"])
         self.addCleanup(self.sb.cleanup)
 
     def share(self, *cmd, seconds=6):
@@ -256,21 +257,36 @@ class Pollers(unittest.TestCase):
 
     def test_xm_loading_waits_without_polling(self):
         """It waits on X's events: nothing to do while no window opens."""
-        sb = Sandbox(real=["xm-loading"])
-        self.addCleanup(sb.cleanup)
-        x = Xvfb(sb)
+        x = Xvfb(self.sb)
         self.addCleanup(x.stop)
-        self.sb = sb
         share = self.share("xm-loading")
         self.assertLess(share, 0.002, f"xm-loading uses {share:.1%} of a core while idle")
 
+    def test_xm_loading_keeps_no_names(self):
+        """X hands out a copy of a window's names each time: never given back,
+        they piled up with every window, all session."""
+        x = Xvfb(self.sb)
+        self.addCleanup(x.stop)
+        w = Window(x, cls="Named")
+        self.addCleanup(w.close)
+        mod = load_script("xm-loading")
+        watcher = mod.Watcher(mod.x11.XOpenDisplay(x.display.encode()))
+        libc = ctypes.CDLL(None)
+        libc.mallinfo2.restype = type("mallinfo2", (ctypes.Structure,), {"_fields_": [(f"n{i}", ctypes.c_size_t) for i in range(10)]})
+        in_use = lambda: libc.mallinfo2().n7   # uordblks: bytes handed out and not given back
+
+        def ask(times):
+            for _ in range(times):
+                self.assertEqual((watcher.name(w.id), watcher.glass(w.id)), ("Named", False))
+        ask(500)
+        before = in_use()
+        ask(2000)
+        self.assertLess(in_use() - before, 20_000, "it keeps them")
+
     def test_xm_overview_watch_waits_without_polling(self):
         """It holds pictures X keeps anyway: nothing to do between windows."""
-        sb = Sandbox(real=["xm-overview"])
-        self.addCleanup(sb.cleanup)
-        x = Xvfb(sb)
+        x = Xvfb(self.sb)
         self.addCleanup(x.stop)
-        self.sb = sb
         share = self.share("xm-overview", "watch")
         self.assertLess(share, 0.002, f"xm-overview watch uses {share:.1%} of a core while idle")
 

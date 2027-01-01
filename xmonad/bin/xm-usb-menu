@@ -74,63 +74,69 @@ def show(address):
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def mount(part):
+    r = run("udisksctl", "mount", "--no-user-interaction", "-b", part["name"])
+    if r.returncode:
+        notify(f"{USB}  Could not mount", r.stderr.strip()[:200])
+
+
+def eject(disk, label):
+    parts = next((parts for d, parts in drives() if d["name"] == disk["name"]), None)   # as mounted now
+    if parts is None:   # pulled out while the menu was open
+        notify(f"{USB}  Already unplugged", label)
+        return
+    for p in parts:
+        if p.get("mountpoint"):
+            r = run("udisksctl", "unmount", "--no-user-interaction", "-b", p["name"])
+            if r.returncode:
+                notify(f"{EJECT}  Could not eject: still in use", r.stderr.strip()[:200])
+                return
+    run("udisksctl", "power-off", "--no-user-interaction", "-b", disk["name"])
+    notify(f"{EJECT}  Safe to unplug", label)
+
+
+def open_phone(address, mounted):
+    if not mounted and run("gio", "mount", address).returncode:
+        notify(f"{PHONE}  Could not open the phone", "Unlock it and allow file transfer on it")
+    else:
+        show(address)
+
+
+def eject_phone(address, label):
+    r = run("gio", "mount", "-u", address)
+    if r.returncode:
+        notify(f"{EJECT}  Could not eject: still in use", r.stderr.strip()[:200])
+    else:
+        notify(f"{EJECT}  Safe to unplug", label)
+
+
 def menu():
-    entries = {}
+    entries = []   # (line, what tells it from another with the same line, what it does, and to what)
     for disk, parts in drives():
         for p in parts:
             label = f"{name(p, disk)} ({p.get('size', '?')})"
             if p.get("mountpoint"):
-                entries[f"{OPEN}  Open {label}"] = ("open", p, disk)
+                entries.append((f"{OPEN}  Open {label}", Path(p["name"]).name, show, p["mountpoint"]))
             else:
-                entries[f"{MOUNT}  Mount {label}"] = ("mount", p, disk)
-        if parts:
-            disk_label = (disk.get("model") or disk["name"]).strip()
-            entries[f"{EJECT}  Eject {disk_label}"] = ("eject", None, disk)
+                entries.append((f"{MOUNT}  Mount {label}", Path(p["name"]).name, mount, p))
+        label = (disk.get("model") or disk["name"]).strip()
+        entries.append((f"{EJECT}  Eject {label}", Path(disk["name"]).name, eject, disk, label))
     for label, address, mounted in phones():
-        entries[f"{OPEN}  Open {label}"] = ("open phone", address, mounted)
+        entries.append((f"{OPEN}  Open {label}", address, open_phone, address, mounted))
         if mounted:
-            entries[f"{EJECT}  Eject {label}"] = ("eject phone", address, label)
+            entries.append((f"{EJECT}  Eject {label}", address, eject_phone, address, label))
     if not entries:
         if (Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "xm-usb.phones").exists():   # xm-usb sees one
             notify(f"{PHONE}  The phone isn't ready", "Unlock it and choose file transfer on it")
         else:
             notify(f"{USB}  Nothing plugged in")
         return
-    choice = run("xm-dmenu", "-l", "10", "-p", "USB", input="\n".join(entries)).stdout.strip()
-    if choice not in entries:
-        return
-    action, part, disk = entries[choice]
-    if action == "open":
-        show(part["mountpoint"])
-    elif action == "open phone":
-        address, mounted = part, disk
-        r = None if mounted else run("gio", "mount", address)
-        if r and r.returncode:
-            notify(f"{PHONE}  Could not open the phone", "Unlock it and allow file transfer on it")
-        else:
-            show(address)
-    elif action == "eject phone":
-        address, label = part, disk
-        r = run("gio", "mount", "-u", address)
-        if r.returncode:
-            notify(f"{EJECT}  Could not eject: still in use", r.stderr.strip()[:200])
-        else:
-            notify(f"{EJECT}  Safe to unplug", label)
-    elif action == "mount":
-        r = run("udisksctl", "mount", "--no-user-interaction", "-b", part["name"])
-        if r.returncode:
-            notify(f"{USB}  Could not mount", r.stderr.strip()[:200])
-    elif action == "eject":
-        run("xm-backup", "close")       # its files, looked at: they kept the drive in use
-        _, parts = next(d for d in drives() if d[0]["name"] == disk["name"])
-        for p in parts:
-            if p.get("mountpoint"):
-                r = run("udisksctl", "unmount", "--no-user-interaction", "-b", p["name"])
-                if r.returncode:
-                    notify(f"{EJECT}  Could not eject: still in use", r.stderr.strip()[:200])
-                    return
-        run("udisksctl", "power-off", "--no-user-interaction", "-b", disk["name"])
-        notify(f"{EJECT}  Safe to unplug", (disk.get("model") or disk["name"]).strip())
+    lines = [line for line, *_ in entries]
+    does = {line if lines.count(line) == 1 else f"{line}  {which}": it for line, which, *it in entries}   # two sticks alike
+    choice = run("xm-dmenu", "-l", "10", "-p", "USB", input="\n".join(does)).stdout.strip()
+    if choice in does:
+        act, *what = does[choice]
+        act(*what)
 
 
 if __name__ == "__main__":

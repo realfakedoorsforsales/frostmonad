@@ -11,8 +11,6 @@ dir=${XDG_PICTURES_DIR:-$HOME/Pictures}/Screenshots
 mkdir -p "$dir"
 
 case ${1:-gui} in
-  gui)    exec flameshot gui -c -p "$dir" ;;
-  full)   exec flameshot full -c -p "$dir" ;;
-  screen) exec flameshot screen -c -p "$dir" ;;
+  gui|full|screen) exec flameshot "${1:-gui}" -c -p "$dir" ;;
   *) echo "usage: xm-screenshot gui|full|screen" >&2; exit 2 ;;
 esac

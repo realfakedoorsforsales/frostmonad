@@ -384,37 +384,6 @@ xm-vm new ubuntu ~/Downloads/ubuntu-26.04-desktop-amd64.iso
 `xm-vm change ubuntu` opens the image itself, to update it. The machine gets half of the free memory, 4 GB at most.
 Ctrl+Alt+G in its window gives it all the keys, xmonad's too, and takes them back.
 
-**A backup** is optional, and off until you name folders for it. Then it goes onto a USB drive each time you plug
-that in: the folders, `/etc`, and the list of installed packages with their versions. It is encrypted, and after the
-first time only what changed is written ([restic](https://restic.net)). To turn it on, put the folders in `BACKUP` in
-`config/settings` (`~` is all of your home; `BACKUP_SKIP` leaves out caches and the like), then:
-
-```bash
-sudo apt install restic
-```
-
-```bash
-./install.sh --no-apt
-```
-
-Log out and in, so that drives are watched for. Once, with the drive in:
-
-```bash
-xm-backup setup
-```
-
-- **Write the password down somewhere else.** Without it nobody can open the backup, you included.
-- **To turn it off,** empty `BACKUP` again and run `./install.sh --no-apt`. What was saved stays on the drive, and still opens.
-- **To get something back:** `xm-backup open` shows the saved files in Files, a folder for each day.
-- **After a driver went wrong:** `system/packages.txt` in there (under `~/.local/state/xm-backup`) has the versions from
-  before. It brings files back, not a whole system.
-- **Nothing old is deleted by itself.** When the drive fills up, this keeps one a day for two weeks, one a week for two
-  months and one a month for a year, and deletes the others for good (`DRIVE`: where it is mounted):
-
-```bash
-restic -r DRIVE/frostmonad-backup --password-file ~/.local/share/xm-backup/password forget --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune
-```
-
 ## Bash history
 
 Every terminal writes to one history, `~/.local/state/bash/history`: each command as
@@ -472,7 +441,6 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-wifi-agent` | Wi-Fi password agent for NetworkManager (zenity dialog, no icon) |
 | `xm-hold` | runs something that closing the lid shouldn't cut short: until it ends the lid locks the screen and doesn't suspend (a logind inhibitor for the lid alone; Suspend in the session menu still does) |
 | `xm-vm` | the throwaway Ubuntu ([Trying things](#trying-things)); `xm-vm change NAME` to keep what you do, `xm-vm new NAME ISO`, `xm-vm list` |
-| `xm-backup` | the backup onto a USB drive ([Trying things](#trying-things)): `setup`, `open`, `close`; alone, backs up now. Off without `BACKUP` in `config/settings`; with it udiskie tells it of each drive, no polling |
 | `xm-usb`, `xm-usb-menu` | folder on the bar while a USB drive, memory card, phone or camera is in (bash answers "none" and "a phone" without starting Python), a pop-up as a phone comes or goes; open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off; the bar reads a cache that `xm-events` refreshes on every change (at most 30 s old) |
 | `xm-wallpaper`, `xm-wallpaper-fade` | feh + nsxiv: pick (m to mark, q to apply), next / prev, random, restore at login; changes crossfade; images in `~/Pictures/Wallpapers`; the red tree until you pick one |

@@ -369,25 +369,30 @@ class Panel:
         win.connect("key-press-event", self.key)   # before Toggle's: Escape goes back first
         self.toggle = Toggle(win)
         win.show_all()
-        self.ask("--quick")
+        self.ask(self.reported, "--quick")
 
     # the facts
-    def ask(self, *args):
-        """xm-drivers' report; again, with what takes seconds, if it left that out."""
+    def ask(self, then, *args):
+        """Hands what xm-drivers --json says to `then`: None if it says nothing."""
+        def answered(proc, result):
+            try:
+                answer = json.loads(proc.communicate_utf8_finish(result)[1])
+            except (GLib.Error, ValueError, TypeError):
+                answer = None
+            then(answer)
         try:
             proc = Gio.Subprocess.new(["xm-drivers", "--json", *args],
                                       Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
         except GLib.Error:
-            self.choice.failed = True
-            self.render()
+            then(None)
             return
-        proc.communicate_utf8_async(None, None, self.answered, bool(args))
+        proc.communicate_utf8_async(None, None, answered)
 
-    def answered(self, proc, result, _quick=False):
+    def reported(self, report, again=True):
+        """Shows the report, then asks for what takes seconds, if it left that out."""
         try:
-            report = json.loads(proc.communicate_utf8_finish(result)[1])
             report["versions"], report["health"], report["changes"], report["pending"]
-        except (GLib.Error, ValueError, TypeError, KeyError):
+        except (TypeError, KeyError):
             self.choice.failed = not self.choice.report
             report = None
         if self.toggle.closing:
@@ -396,8 +401,8 @@ class Panel:
             self.choice.report = report
             self.fill()
         self.render()
-        if report and report["pending"] and _quick:
-            self.ask()
+        if report and report["pending"] and again:
+            self.ask(lambda r: self.reported(r, again=False))
 
     def read(self, about=None):
         """The changelogs, from this driver's on; asked for the first time."""
@@ -410,19 +415,12 @@ class Panel:
             return
         self.asked = True
         self.tell("reading...")
-        try:
-            proc = Gio.Subprocess.new(["xm-drivers", "--json", "changelog"],
-                                      Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
-        except GLib.Error:
-            self.told(None, None)
-            return
-        proc.communicate_utf8_async(None, None, self.told)
+        self.ask(self.told, "changelog")
 
-    def told(self, proc, result):
+    def told(self, notes):
         try:
-            notes = json.loads(proc.communicate_utf8_finish(result)[1])
             widgets = [self.note(n) for n in notes]
-        except (AttributeError, GLib.Error, ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError):
             self.asked = False      # the next time it is asked for again
             self.tell("could not read them: xm-drivers changelog in a terminal says why")
             return
@@ -448,9 +446,8 @@ class Panel:
 
     def note(self, n):
         """One driver's changelog: its lines."""
-        stands = {"waits": "a newer one waits", "best": "recommended", "installed": "installed"}[n["state"]]
-        head = row(label(n["name"], "name"), label(n["package"], "head"),
-                   label(stands, "line", {"waits": "new", "best": "best", "installed": "ok"}[n["state"]]))
+        stands, colour = {"waits": ("a newer one waits", "new"), "best": ("recommended", "best"), "installed": ("installed", "ok")}[n["state"]]
+        head = row(label(n["name"], "name"), label(n["package"], "head"), label(stands, "line", colour))
         head.set_margin_top(14)
         lines = [head]
         for e in n["entries"]:
@@ -481,11 +478,8 @@ class Panel:
 
     # what it looks like
     def build(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        for side in ("top", "bottom"):
-            getattr(outer, f"set_margin_{side}")(20)
-        for side in ("start", "end"):
-            getattr(outer, f"set_margin_{side}")(26)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                        margin_top=20, margin_bottom=20, margin_start=26, margin_end=26)
 
         top = Gtk.Box()
         top.pack_start(label("Drivers and firmware", "title"), False, False, 8)
@@ -496,7 +490,9 @@ class Panel:
         tabs = Gtk.Box(spacing=12)
         self.tabs, self.lists, self.scrolls, self.stack = [], {}, {}, Gtk.Stack()
         self.places, self.wanted, self.asked = {}, None, False   # the changelogs: where each begins
-        room = Gdk.Display.get_default().get_monitor_at_point(*self.pointer()).get_geometry()
+        display = Gdk.Display.get_default()
+        _screen, x, y = display.get_default_seat().get_pointer().get_position()
+        room = display.get_monitor_at_point(x, y).get_geometry()
         for i, (page, name) in enumerate(PAGES):
             tab = clickable(label(name, "desc"), "page", click=lambda i=i: self.do(self.choice.turn, i - self.choice.page))
             self.tabs.append(tab)
@@ -514,13 +510,11 @@ class Panel:
         self.picks, self.abouts = [], {}
         for i, (action, name) in enumerate(ACTIONS):
             self.abouts[action] = label("", "or", chars=46)
-            line = Gtk.Box(spacing=14)
-            for w in (label(str(i + 1), "cap", xalign=0.5), label(name, "desc", chars=32), self.abouts[action]):
-                line.pack_start(w, False, False, 0)
+            line = row(label(str(i + 1), "cap", xalign=0.5), label(name, "desc", chars=32), self.abouts[action])
             self.picks.append(clickable(line, "pick", click=lambda i=i: self.do(self.choice.step, i - self.choice.action)))
             outer.pack_start(self.picks[-1], False, False, 0)
 
-        foot = Gtk.Box(spacing=16)
+        foot = Gtk.Box(spacing=16, margin_top=10, margin_start=8, margin_end=8)
         for cap, text, click in (("Enter", "do it", self.use), ("Esc", "close", self.leave)):
             line = Gtk.Box(spacing=8)
             line.pack_start(label(cap, "cap"), False, False, 0)
@@ -529,15 +523,8 @@ class Panel:
             foot.pack_start(clickable(line, click=click), False, False, 0)
         self.hint = label("", "or", chars=48, xalign=1.0)
         foot.pack_end(self.hint, False, False, 0)
-        foot.set_margin_top(10)
-        foot.set_margin_start(8)
-        foot.set_margin_end(8)
         outer.pack_start(foot, False, False, 0)
         return outer
-
-    def pointer(self):
-        _screen, x, y = Gdk.Display.get_default().get_default_seat().get_pointer().get_position()
-        return x, y
 
     def fill(self):
         """The three lists, anew."""
@@ -597,9 +584,8 @@ class Panel:
             self.back() if self.choice.shown() == "notes" else self.read()
             return
         # on its own: this window goes meanwhile
-        window = [] if action == "save" else ["terminator", "-u", "-x"]
-        subprocess.Popen([*window, "xm-drivers", *(["do"] if window else []), action], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(["xm-drivers", "save"] if action == "save" else ["terminator", "-u", "-x", "xm-drivers", "do", action],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
         self.toggle.quit()
 
     def back(self):

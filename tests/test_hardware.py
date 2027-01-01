@@ -375,7 +375,7 @@ class ChargeLimit(Case):
     def test_no_permission_says_so(self):
         self.file.chmod(0o444)
         r = self.sb.run("xm-charge", "toggle")
-        self.assertEqual(r.returncode, 0)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertEqual(self.file.read_text().strip(), "100")
         self.assertFalse(self.saved.exists())
         self.assertIn("Can't change the charge limit", self.popups()[-1])
@@ -406,6 +406,13 @@ exit 0
 """
 
 
+def stub_postswitch(sb):
+    hook = sb.home / ".config/autorandr/postswitch"
+    hook.parent.mkdir(parents=True)
+    hook.write_text(LOG_STUB.replace('"$(basename "$0")', '"postswitch'))
+    hook.chmod(0o755)
+
+
 class Display(Case):
     """Alt+Shift+D: the monitor layout menu."""
     real = ("xm-display",)
@@ -415,10 +422,7 @@ class Display(Case):
         self.sb.stub("xrandr", XRANDR)
         self.sb.stub("xm-dmenu", DMENU)
         self.sb.stub("autorandr", LOG_STUB + '[ "$1" = --list ] && echo home\nexit 0\n')
-        hook = self.sb.home / ".config/autorandr/postswitch"
-        hook.parent.mkdir(parents=True)
-        hook.write_text(LOG_STUB.replace('"$(basename "$0")', '"postswitch'))
-        hook.chmod(0o755)
+        stub_postswitch(self.sb)
         self.sb.env["XM_EXTERNAL"] = "1"
 
     def pick(self, choice, **env):
@@ -506,10 +510,7 @@ class Plugged(Case):
         super().setUp()
         self.sb.stub("xrandr", PLUGGED)
         self.sb.stub("autorandr", LOG_STUB + '[ "$1" = --detected ] && printf "%s" "$XM_PROFILE"\nexit 0\n')
-        hook = self.sb.home / ".config/autorandr/postswitch"
-        hook.parent.mkdir(parents=True)
-        hook.write_text(LOG_STUB.replace('"$(basename "$0")', '"postswitch'))
-        hook.chmod(0o755)
+        stub_postswitch(self.sb)
         self.sb.env["XM_DISPLAY_SETTLE"] = "0"
 
     def connected(self, monitors):
@@ -649,7 +650,7 @@ class UsbDrives(Case):
         self.sb.stub("xm-dmenu", DMENU)
         self.sb.stub("udisksctl", UDISKSCTL)
         self.sb.stub("gio", LOG_STUB)
-        self.sys, self.dev = self.sb.root / "sys", self.sb.root / "dev"
+        self.dev = self.sb.root / "dev"
         self.sb.env["XM_DEV"] = str(self.dev)
         self.usb("1-3", "0e", "WebCam")   # always there
 
@@ -804,6 +805,25 @@ class UsbDrives(Case):
         self.sb.run("xm-usb", "menu")
         self.assertFalse([c for c in self.sb.calls() if "power-off" in c])
         self.assertIn("still in use", self.log())
+
+    def test_pulled_out_while_the_menu_was_open(self):
+        """Eject ended in a traceback nobody saw: no pop-up at all."""
+        self.drives(STICK)
+        self.sb.stub("xm-dmenu", LOG_STUB + f"""grep -m1 Eject; echo '{{"blockdevices": []}}' >"{self.json}"\n""")
+        r = self.sb.run("xm-usb", "menu")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn("Already unplugged SanDisk 3.2Gen1", self.popups()[-1])
+        self.assertFalse([c for c in self.sb.calls() if c.startswith("udisksctl")])
+
+    def test_two_alike_are_told_apart(self):
+        """The same name and size made one line of both: only the last could be reached."""
+        self.drives(*(disk(f"/dev/sd{d}", "usb", "SanDisk", [part(f"/dev/sd{d}1", mountpoint=f"/media/l/{d}")]) for d in "ab"), CARD)
+        self.sb.env["XM_PICK"] = "sda1"
+        self.sb.run("xm-usb", "menu")
+        self.assertEqual(self.menu(), ["\U000F0770  Open SanDisk (58.6G)  sda1", "\U000F01EA  Eject SanDisk  sda",
+                                       "\U000F0770  Open SanDisk (58.6G)  sdb1", "\U000F01EA  Eject SanDisk  sdb",
+                                       "\U000F0553  Mount Card Reader (29.7G)", "\U000F01EA  Eject Card Reader"])
+        wait_for(lambda: "nautilus /media/l/a" in self.sb.calls(), what="nautilus with the first")
 
     def test_no_drive(self):
         self.drives()
@@ -1145,16 +1165,14 @@ class Events(Case):
     def test_microphone_muted_elsewhere(self):
         self.start()
         self.file("mic", "Volume: 1.00 [MUTED]")
-        with open(f"{self.sb.log}.pactl", "a") as f:
-            f.write("Event 'change' on source #52\n")
+        self.signal("pactl", "Event 'change' on source #52")
         self.wait_call("xm-volume micnotify")
         self.assertEqual(self.calls_with("xm-volume notify"), [], "the volume didn't change")
 
     def test_volume_changed_elsewhere(self):
         self.start()
         self.file("sink", "Volume: 0.55")
-        with open(f"{self.sb.log}.pactl", "a") as f:
-            f.write("Event 'change' on sink #51\n")
+        self.signal("pactl", "Event 'change' on sink #51")
         self.wait_call("xm-volume notify")
         self.assertEqual(self.calls_with("micnotify"), [])
 

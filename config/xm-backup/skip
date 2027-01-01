@@ -1,8 +1,0 @@
-# What xm-backup leaves out of them: a path, or a name wherever it is, one a
-# line. install.sh writes it from BACKUP_SKIP in config/settings.
-~/.cache
-~/.local/share/Trash
-~/.local/share/Steam
-node_modules
-.venv
-__pycache__

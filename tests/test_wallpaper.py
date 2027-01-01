@@ -140,6 +140,9 @@ class Stepping(WallpaperCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.target(), self.a)
         self.assertIn("xm-wallpaper-fade", self.sb.calls())
+        wait_for(lambda: "xm-login-image" in self.sb.calls(), what="the login screen's picture")
+        time.sleep(0.3)
+        self.assertEqual(self.sb.calls().count("xm-login-image"), 1, "made twice at once")
         self.assertEqual([c for c in self.sb.calls() if c.startswith("xm-notify")], [])
 
 

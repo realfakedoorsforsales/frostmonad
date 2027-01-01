@@ -223,50 +223,38 @@ def main():
         x.XSetWindowBackgroundPixmap(dpy, win, 0)   # None: nothing until we paint
         x.XSelectInput(dpy, win, EXPOSURE_MASK)
 
-    def set_atoms(prop, names):
-        vals = (L * len(names))(*[atom(n) for n in names])
-        x.XChangeProperty(dpy, win, atom(prop), XA_ATOM, 32, PROP_REPLACE,
-                          ctypes.cast(vals, P), len(names))
+    def set_prop(prop, kind, *values):
+        x.XChangeProperty(dpy, win, atom(prop), kind, 32, PROP_REPLACE,
+                          ctypes.cast((L * len(values))(*values), P), len(values))
 
     if a.dialog:
-        set_atoms("_NET_WM_WINDOW_TYPE", ["_NET_WM_WINDOW_TYPE_DIALOG"])
+        set_prop("_NET_WM_WINDOW_TYPE", XA_ATOM, atom("_NET_WM_WINDOW_TYPE_DIALOG"))
     elif a.type:
-        set_atoms("_NET_WM_WINDOW_TYPE", ["_NET_WM_WINDOW_TYPE_" + a.type.upper()])
+        set_prop("_NET_WM_WINDOW_TYPE", XA_ATOM, atom("_NET_WM_WINDOW_TYPE_" + a.type.upper()))
     if a.strut_bottom:
-        vals = (L * 4)(0, 0, 0, a.strut_bottom)   # left, right, top, bottom
-        x.XChangeProperty(dpy, win, atom("_NET_WM_STRUT"), XA_CARDINAL, 32, PROP_REPLACE,
-                          ctypes.cast(vals, P), 4)
+        set_prop("_NET_WM_STRUT", XA_CARDINAL, 0, 0, 0, a.strut_bottom)   # left, right, top, bottom
 
-    def ask_fullscreen(on):
+    def ask(message, *data):
+        """Asks the window manager."""
         ev = XEvent()
         ev.xclient.type = CLIENT_MESSAGE
         ev.xclient.window = win
-        ev.xclient.message_type = atom("_NET_WM_STATE")
+        ev.xclient.message_type = atom(message)
         ev.xclient.format = 32
-        ev.xclient.l[0] = 1 if on else 0   # _NET_WM_STATE_ADD / REMOVE
-        ev.xclient.l[1] = atom("_NET_WM_STATE_FULLSCREEN")
-        ev.xclient.l[3] = 1                # from a normal application
+        ev.xclient.l[:len(data)] = data
         x.XSendEvent(dpy, root, 0, SUBSTRUCTURE_NOTIFY | SUBSTRUCTURE_REDIRECT, ctypes.byref(ev))
         x.XSync(dpy, 0)
 
-    def activate():
-        ev = XEvent()
-        ev.xclient.type = CLIENT_MESSAGE
-        ev.xclient.window = win
-        ev.xclient.message_type = atom("_NET_ACTIVE_WINDOW")
-        ev.xclient.format = 32
-        ev.xclient.l[0] = 1   # from a normal application
-        x.XSendEvent(dpy, root, 0, SUBSTRUCTURE_NOTIFY | SUBSTRUCTURE_REDIRECT, ctypes.byref(ev))
-        x.XSync(dpy, 0)
+    def ask_fullscreen(on):   # _NET_WM_STATE_ADD / REMOVE; the last 1: from a normal application
+        ask("_NET_WM_STATE", 1 if on else 0, atom("_NET_WM_STATE_FULLSCREEN"), 0, 1)
 
     def log(what):
         with open(os.environ["XM_TEST_LOG"], "a") as f:
             f.write(f"{a.cls} {what}\n")
 
     if a.closes_after is not None:
-        set_atoms("WM_PROTOCOLS", ["WM_DELETE_WINDOW"])
-        x.XChangeProperty(dpy, win, atom("_NET_WM_PID"), XA_CARDINAL, 32, PROP_REPLACE,
-                          ctypes.cast((L * 1)(os.getpid()), P), 1)
+        set_prop("WM_PROTOCOLS", XA_ATOM, atom("WM_DELETE_WINDOW"))
+        set_prop("_NET_WM_PID", XA_CARDINAL, os.getpid())
 
         def told(*_):
             log("told to quit")
@@ -274,7 +262,7 @@ def main():
         signal.signal(signal.SIGTERM, told)
 
     if a.fullscreen_before_map:
-        set_atoms("_NET_WM_STATE", ["_NET_WM_STATE_FULLSCREEN"])
+        set_prop("_NET_WM_STATE", XA_ATOM, atom("_NET_WM_STATE_FULLSCREEN"))
     (x.XMapRaised if a.map_raised else x.XMapWindow)(dpy, win)
     x.XSync(dpy, 0)
     if a.takes_focus:   # as Qt does: once it is gone the focus is the root's
@@ -354,19 +342,16 @@ def main():
                 ask_fullscreen(cmd[1] == "on")
                 print("ok", flush=True)
             elif cmd[:1] == ["activate"]:
-                activate()
+                ask("_NET_ACTIVE_WINDOW", 1)   # from a normal application
                 print("ok", flush=True)
             elif cmd[:1] in (["hide"], ["show"]):   # to the tray and back: the same window
                 (x.XUnmapWindow if cmd[0] == "hide" else x.XMapWindow)(dpy, win)
                 x.XSync(dpy, 0)
                 print("ok", flush=True)
-            elif cmd[:1] == ["close"]:   # like a program quitting: hide, then destroy
-                x.XUnmapWindow(dpy, win)
-                x.XSync(dpy, 0)
-                x.XDestroyWindow(dpy, win)
-                x.XCloseDisplay(dpy)
-                return
-            elif cmd[:1] == ["quit"]:
+            elif cmd[:1] in (["close"], ["quit"]):
+                if cmd[0] == "close":   # like a program quitting: hide, then destroy
+                    x.XUnmapWindow(dpy, win)
+                    x.XSync(dpy, 0)
                 x.XDestroyWindow(dpy, win)
                 x.XCloseDisplay(dpy)
                 return

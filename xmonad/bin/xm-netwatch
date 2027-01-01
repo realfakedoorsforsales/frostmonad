@@ -205,20 +205,17 @@ USERS = re.compile(r'\("((?:[^"\\]|\\.)*)",pid=(\d+)')
 DNS_TEXT = re.compile(r"^\S+ (Q|A): (\S+?)\.? IN (?:A|AAAA)(?: (\S+))?$")
 
 
+def address(host):
+    """None for a name."""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
 def loopback(host):
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def is_address(host):
-    """True for an address, False for a name (named hosts are listed first)."""
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        return False
+    a = address(host)
+    return a is not None and a.is_loopback
 
 
 def split_addr(addr):
@@ -417,7 +414,7 @@ class Net:
         groups = self._groups()
         rank = {name: i for i, (name, *_) in enumerate(self.programs(groups))}
         return sorted(((n, h, p, c, st) for (n, h, p, st), c in groups.items()),
-                      key=lambda r: (rank.get(r[0], 1 << 20), r[0], is_address(r[1]), r[1], r[2]))
+                      key=lambda r: (rank.get(r[0], 1 << 20), r[0], address(r[1]) is not None, r[1], r[2]))
 
     def programs(self, groups=None):
         """[(program, up, down, connections)]: busiest first."""
@@ -485,10 +482,6 @@ def cap(chars):
     return w
 
 
-class Row(list):
-    """A row's widgets, and the texts they show now (shown)."""
-
-
 def set_text(w, text):
     if w.get_text() != text:
         w.set_text(text)
@@ -504,9 +497,10 @@ class Column(Gtk.Box):
         t.get_style_context().add_class("title")
         self.pack_start(t, False, False, 4)
         self.title, self.rows = t, []
+        self.shown = [False] * n   # the texts each row has now; None: none
         for _ in range(n):
             box = Gtk.Box(spacing=6, height_request=ROW_PX)
-            parts = Row(make())
+            parts = make()
             for p in parts:
                 box.pack_start(p, False, False, 0)
             self.pack_start(box, False, False, 0)
@@ -517,13 +511,13 @@ class Column(Gtk.Box):
         touched (setting a label relays out the window: most of the cost)."""
         for i, parts in enumerate(self.rows):
             want = texts(data[i]) if i < len(data) else None
-            if getattr(parts, "shown", False) == want:
+            if self.shown[i] == want:
                 continue
             for p, t in zip(parts, want or [""] * len(parts)):
                 p.set_visible(want is not None)
-                if want is not None and p.get_text() != t:
-                    p.set_text(t)
-            parts.shown = want
+                if want is not None:
+                    set_text(p, t)
+            self.shown[i] = want
 
 
 class Panel:
@@ -560,12 +554,8 @@ class Panel:
             c.set_valign(Gtk.Align.START)
             cols.pack_start(c, False, False, 0)
         self.status = label("or", 120)
-        self.status.set_ellipsize(Pango.EllipsizeMode.END)
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        for side in ("top", "bottom"):
-            getattr(outer, f"set_margin_{side}")(20)
-        for side in ("start", "end"):
-            getattr(outer, f"set_margin_{side}")(26)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
+                        margin_top=20, margin_bottom=20, margin_start=26, margin_end=26)
         outer.pack_start(cols, False, False, 0)
         outer.pack_start(self.status, False, False, 0)
         win.add(outer)

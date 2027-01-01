@@ -18,8 +18,9 @@
 # that doesn't happen again still has its name and error there.
 set -euo pipefail
 cd "$(dirname "$0")"
-log=${XDG_CACHE_HOME:-$HOME/.cache}/xm-tests/last-run.log
-mkdir -p "$(dirname "$log")"
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/xm-tests
+log=$cache/last-run.log
+mkdir -p "$cache"
 
 missing=()
 for p in Xvfb shellcheck ghc xdotool xprop xwininfo xrandr; do
@@ -92,7 +93,7 @@ fi
 # One run at a time, the pre-push hook's too: two at once slowed each other
 # until tests that watch the clock or the screen failed. Its own fd, closed for
 # what the tests start: a program left behind would keep the lock.
-exec 9>"$(dirname "$log")/run.lock"
+exec 9>"$cache/run.lock"
 if ! flock -n 9; then
   echo "tests/run: another run is under way, waiting for it" >&2
   flock 9
@@ -162,16 +163,17 @@ fi
 # scripts' CPU budget (5% of a core) came out at 5.1% under load. The glass
 # windows' fades (test_glass) are watched frame by frame too.
 QUIET="test_splash.ClosesWindows.test_every_window_puffs_then_the_screen_then_the_power_off test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_workspace_zoom.OverFullscreen test_workspace_zoom.JumpZoom test_perf.BarScripts test_splash.SplashTiming test_glass.Help test_glass.NetPanel test_glass.NightLight test_glass.Theme test_glass.Drivers test_glass.Workspaces test_glass.LeavingTheWorkspace test_overview.Windows.test_it_slides test_overview.Windows.test_from_their_places_and_back_to_the_pixel"
-times=$(dirname "$log")/unit-times
+is_quiet() { [[ " $QUIET " == *" $1 "* ]]; }
+times=$cache/unit-times
 jobs=${XM_TEST_JOBS:-$(( $(nproc) / 2 > 2 ? $(nproc) / 2 : 2 ))}
 mapfile -t units < <(for u in "${units[@]}"; do
   t=$(awk -v u="$u" '$2 == u { print $1 }' "$times" 2>/dev/null) || t=
-  q=0; [[ " $QUIET " == *" $u "* ]] && q=1
+  q=0; is_quiet "$u" && q=1
   echo "$q ${t:-999} $u"        # new ones first: their time is unknown
 done | LC_ALL=C sort -s -k1,1n -k2,2rn | cut -d' ' -f3)
 
 if [[ ${XM_TEST_TIMING:-1} == 0 ]]; then
-  for i in "${!units[@]}"; do [[ " $QUIET " != *" ${units[i]} "* ]] || unset "units[i]"; done
+  for i in "${!units[@]}"; do ! is_quiet "${units[i]}" || unset "units[i]"; done
   echo "tests/run: the checks that time things are left out (XM_TEST_TIMING=0)" >&2
 fi
 
@@ -184,7 +186,7 @@ reap() {   # wait for one to finish and keep its exit code
   rcs[$done_pid]=$rc; running=$((running - 1))
 }
 for u in "${units[@]}"; do
-  if [[ " $QUIET " == *" $u "* ]]; then
+  if is_quiet "$u"; then
     if [[ -z ${quiet:-} ]]; then   # the rest done first; the quiet ones together
       while ((running)); do reap; done
       quiet=1

@@ -11,13 +11,17 @@ Xmonad: your xmonad.hs, built once into ~/.cache/xm-tests, running in an Xvfb.
 Window: a stand-in program window (tests/xclient.py).
 """
 import ctypes
+import importlib.machinery
+import importlib.util
 import os
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+import unittest.mock
 from pathlib import Path
 
 # Programs inherit blocked signals. A terminal inside the Claude app has
@@ -70,6 +74,15 @@ exit 0
 
 def repo_scripts():
     return sorted(p.name for p in BIN.glob("xm-*") if p.is_file())
+
+
+def load_script(name):
+    """A Python script of xmonad/bin as a module, to call its functions."""
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(BIN / name))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    with unittest.mock.patch.object(sys, "dont_write_bytecode", True):   # no __pycache__ in xmonad/bin
+        loader.exec_module(mod)
+    return mod
 
 
 class Sandbox:
@@ -126,8 +139,9 @@ class Sandbox:
     def unstub(self, name):
         (self.stubs / name).unlink(missing_ok=True)
 
-    def calls(self):
-        return self.log.read_text().splitlines()
+    def calls(self, start=""):
+        """What ran, each as "name args"; with start, only what begins with it."""
+        return [c for c in self.log.read_text().splitlines() if c.startswith(start)]
 
     def clear_calls(self):
         self.log.write_text("")
@@ -191,13 +205,15 @@ class Screen:
         return subprocess.run(cmd, env={**self.env, "DISPLAY": self.display},
                               capture_output=True, text=True, timeout=10)
 
-    def root_prop(self, name):
-        out = self._run("xprop", "-root", name).stdout
+    def _xprop(self, *args):
+        out = self._run("xprop", *args).stdout
         return None if "not found" in out or "no such atom" in out else out.split("=", 1)[-1].strip()
 
+    def root_prop(self, name):
+        return self._xprop("-root", name)
+
     def prop(self, wid, name):
-        out = self._run("xprop", "-id", str(wid), name).stdout
-        return None if "not found" in out or "no such atom" in out else out.split("=", 1)[-1].strip()
+        return self._xprop("-id", str(wid), name)
 
     def window_id_prop(self, name):
         v = self.root_prop(name)
@@ -211,6 +227,10 @@ class Screen:
     def desktop_of(self, wid):
         v = self.prop(wid, "_NET_WM_DESKTOP")
         return int(v) if v else None
+
+    def windows(self, cls):
+        """Ids of the windows of this class that show (GTK also makes a hidden one)."""
+        return self._run("xdotool", "search", "--onlyvisible", "--classname", f"^{cls}$").stdout.split()
 
     def info(self, wid):
         """xwininfo: x, y (inside the border), width, height, border, mapped"""
@@ -277,70 +297,38 @@ class Xvfb(Screen):
 
 
 class Window:
-    """A stand-in program window (see xclient.py)."""
+    """A stand-in program window: xclient.py with its options as they are named
+    there (paint_delay=150, argb=True); cls is --class, window_type --type."""
 
-    def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False, fullscreen_before_map=False,
-                 size="400x300", colour="808080", paint_delay=None, argb=False, keep_painting=0,
-                 window_type=None, strut_bottom=0, first_paint=None, whole_after=None,
-                 program_after=None, program_size=None, role=None, popup=False, map_raised=False, page_after=None,
-                 closes_after=None, quits_after=None, to_tray=False, takes_focus=False):
-        args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
-                "--colour", colour]
-        if dialog:
-            args.append("--dialog")
-        if fullscreen_at_map:
-            args.append("--fullscreen-at-map")
-        if fullscreen_before_map:
-            args.append("--fullscreen-before-map")
-        if paint_delay is not None:
-            args += ["--paint-delay", str(paint_delay)]
-        if argb:
-            args.append("--argb")
-        if keep_painting:
-            args += ["--keep-painting", str(keep_painting)]
-        if window_type:
-            args += ["--type", window_type]
-        if strut_bottom:
-            args += ["--strut-bottom", str(strut_bottom)]
-        if first_paint:
-            args += ["--first-paint", first_paint]
-        if whole_after is not None:
-            args += ["--whole-after", str(whole_after)]
-        for name, value in (("--program-after", program_after), ("--program-size", program_size), ("--role", role),
-                            ("--page-after", page_after), ("--closes-after", closes_after),
-                            ("--quits-after", quits_after)):
-            if value is not None:
-                args += [name, str(value)]
-        if to_tray:
-            args.append("--to-tray")
-        if popup:
-            args.append("--popup")
-        if takes_focus:
-            args.append("--takes-focus")
-        if map_raised:
-            args.append("--map-raised")
+    def __init__(self, x, cls="TestWindow", window_type=None, **options):
+        args = ["python3", str(TESTS / "xclient.py"), "--class", cls]
+        for name, value in {"type": window_type, **options}.items():
+            if value is True:
+                args.append("--" + name.replace("_", "-"))
+            elif value is not None and value is not False:
+                args += ["--" + name.replace("_", "-"), str(value)]
         self.x = x
         self.proc = subprocess.Popen(args, env={**x.env, "DISPLAY": x.display},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.id = int(self.proc.stdout.readline())
 
-    def fullscreen(self, on=True):
-        self.proc.stdin.write(f"fullscreen {'on' if on else 'off'}\n")
+    def _tell(self, command):
+        """One of xclient.py's commands; returns once it is done."""
+        self.proc.stdin.write(command + "\n")
         self.proc.stdin.flush()
         self.proc.stdout.readline()
 
+    def fullscreen(self, on=True):
+        self._tell(f"fullscreen {'on' if on else 'off'}")
+
     def activate(self):
         """Asks for the focus, as a program does when its pop-up is clicked."""
-        self.proc.stdin.write("activate\n")
-        self.proc.stdin.flush()
-        self.proc.stdout.readline()
+        self._tell("activate")
 
     def hide(self, show=False):
         """Hides the window (show=True: shows it again), keeping it: how
         Claude closes to the tray and comes back."""
-        self.proc.stdin.write("show\n" if show else "hide\n")
-        self.proc.stdin.flush()
-        self.proc.stdout.readline()
+        self._tell("show" if show else "hide")
 
     def close(self, hide_first=False):
         """hide_first: like a program quitting (Terminator, Telegram and
@@ -578,19 +566,30 @@ def _key_dump_lines():
 TICK = os.sysconf("SC_CLK_TCK")
 
 
-def session_cpu(sid):
-    """CPU seconds used so far by every process in session sid, counting
-    the children they have already reaped (short-lived commands)."""
+def proc_stat(pid):
+    """/proc/PID/stat from field 3 (the state) on: the name before it may hold
+    spaces. [1] is the parent, [3] the session."""
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return stat[stat.rindex(")") + 2:].split()
+
+
+def pid_cpu(pids, sid=None):
+    """CPU seconds used so far by these processes (only those in session sid,
+    if given), counting the children they have already reaped."""
     total = 0
-    for stat in Path("/proc").glob("[0-9]*/stat"):
+    for pid in pids:
         try:
-            data = stat.read_text()
+            f = proc_stat(pid)
         except OSError:
             continue
-        f = data[data.rindex(")") + 2:].split()   # f[0] is field 3 (state)
-        if int(f[3]) == sid:
+        if sid is None or int(f[3]) == sid:
             total += sum(int(v) for v in f[11:15])   # utime stime cutime cstime
     return total / TICK
+
+
+def session_cpu(sid):
+    """The same of every process in session sid (short-lived commands too)."""
+    return pid_cpu((d.name for d in Path("/proc").glob("[0-9]*")), sid)
 
 
 def cpu_share(sid, seconds):

@@ -53,6 +53,10 @@ class GlassWindow(ThroughPicom):
         w = int(wait_for(lambda: self.find(name), 10, 0.01, what=name)[0])
         self.shown_at = time.monotonic()
         wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == w, what="the focus on it")
+        return self.faded_in(w)
+
+    def faded_in(self, w):
+        """Waits for that; returns a blank corner of it, inside its border."""
         wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 4, what="it to have faded in")
         i = self.x.info(w)
         return i["x"] + 8, i["y"] + 8, i["x"] + 12, i["y"] + 12
@@ -174,13 +178,12 @@ class LeavingTheWorkspace(GlassWindow):
             with self.subTest(keys=keys):
                 self.x._run("xdotool", "key", "Super_L", "sleep", "0.1", "key", "Super_L")
                 w = int(wait_for(lambda: self.find("xm-overview"), 5, what="the workspaces")[0])
-                wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 4, what="it to have faded in")
+                corner = self.faded_in(w)
                 time.sleep(0.3)
                 if keys == "Return":
                     self.press("Right")
                     time.sleep(0.3)
-                i = self.x.info(w)
-                self.fades(keys, (i["x"] + 8, i["y"] + 8, i["x"] + 12, i["y"] + 12))
+                self.fades(keys, corner)
                 self.closed("xm-overview")
                 self.x.key("ctrl+alt+Left")
                 wait_for(lambda: self.x.current_ws() == 0, what="back")

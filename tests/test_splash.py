@@ -65,6 +65,23 @@ class SplashCase(unittest.TestCase):
                 return int(wid)
         return None
 
+    def login_picture(self):
+        """The login screen's, all green; its folder."""
+        from PIL import Image
+        login = self.sb.home / "login"
+        login.mkdir()
+        Image.new("RGB", (64, 36), GREEN).save(login / "background.png")
+        return str(login)
+
+    def green_screen(self):
+        """What xm-lock-image makes of the screen: all green; its file."""
+        from PIL import Image
+        shot = self.sb.run_dir / "xm-lock" / "screen.png"
+        shot.parent.mkdir(exist_ok=True)
+        Image.new("RGB", SCREEN, GREEN).save(shot)
+        self.sb.stub("xm-lock-image", LOG_STUB + f"echo {shot}\n")
+        return shot
+
     def override_redirect(self, wid):
         return "Override Redirect State: yes" in self.x._run("xwininfo", "-id", str(wid)).stdout
 
@@ -109,28 +126,21 @@ class Splash(SplashCase):
     def test_welcome_picture_is_on_the_root_before_the_window(self):
         """The root window shows the picture itself (painted before GTK
         loads): the screen isn't black while the window is still coming."""
-        from PIL import Image
-        login = self.sb.home / "login"
-        login.mkdir()
-        Image.new("RGB", (64, 36), (40, 120, 40)).save(login / "background.png")
-        self.start("xm-splash", "welcome", XM_SPLASH_MAX="5", XM_LOGIN_DIR=str(login))
+        self.start("xm-splash", "welcome", XM_SPLASH_MAX="5", XM_LOGIN_DIR=self.login_picture())
         wid = wait_for(self.splash_window, 10, what="the welcome screen")
         self.x._run("xdotool", "windowunmap", "--sync", str(wid))
-        self.assertEqual(self.x.pixel(100, 100), (40, 120, 40), "the root, under the window")
+        self.assertEqual(self.x.pixel(100, 100), GREEN, "the root, under the window")
 
     def test_the_bar_and_tray_open_after_the_welcome_screen(self):
         """As xmonad started them they opened during it: the bar's frost was
         a white strip flashing at the bottom."""
-        from PIL import Image, ImageGrab
-        login = self.sb.home / "login"
-        login.mkdir()
-        Image.new("RGB", (64, 36), GREEN).save(login / "background.png")
+        from PIL import ImageGrab
         self.sb.unstub("xm-tray")
         (self.sb.realbin / "xm-tray").symlink_to(BIN / "xm-tray")
         dock = f"sleep 20 | exec python3 {TESTS}/xclient.py --type dock --strut-bottom 30 --colour ffffff"
         self.sb.stub("xmobar", LOG_STUB + f"{dock} --class xmobar --size 1900x24\n")
         self.sb.stub("trayer", LOG_STUB + f"{dock} --class panel --size 64x24\n")
-        p = self.start("xm-splash", "welcome", XM_SPLASH_MAX="2.5", XM_LOGIN_DIR=str(login))
+        p = self.start("xm-splash", "welcome", XM_SPLASH_MAX="2.5", XM_LOGIN_DIR=self.login_picture())
         time.sleep(0.2)   # ~0.35 s at a real login
         xm = Xmonad(self.x)
         self.addCleanup(xm.stop)
@@ -169,11 +179,7 @@ class Splash(SplashCase):
     def test_welcome_logo_is_drawn_on_the_login_picture(self):
         """The login screen has no Haskell logo: the root picture (what is
         on screen before the window) hasn't either, the window brings it."""
-        from PIL import Image
-        login = self.sb.home / "login"
-        login.mkdir()
-        Image.new("RGB", (64, 36), GREEN).save(login / "background.png")
-        self.start("xm-splash", "welcome", XM_SPLASH_MAX="5", XM_LOGIN_DIR=str(login))
+        self.start("xm-splash", "welcome", XM_SPLASH_MAX="5", XM_LOGIN_DIR=self.login_picture())
         wid = wait_for(self.splash_window, 10, what="the welcome screen")
         at = logo_point()
         wait_for(lambda: self.x.pixel(*at) == LOGO_PURPLE, 3, what="the logo up")
@@ -250,11 +256,7 @@ class Splash(SplashCase):
         self.assertTrue(self.splash_window())
 
     def goodbye_on_green(self, action):
-        from PIL import Image
-        shot = self.sb.run_dir / "xm-lock" / "screen.png"
-        shot.parent.mkdir(exist_ok=True)
-        Image.new("RGB", SCREEN, GREEN).save(shot)
-        self.sb.stub("xm-lock-image", LOG_STUB + f"echo {shot}\n")
+        self.green_screen()
         self.sb.env["XDG_SESSION_ID"] = "7"
         mod = load_splash()
         cmd = mod.ACTIONS[action][-1]
@@ -381,16 +383,12 @@ class Splash(SplashCase):
 
     def test_goodbye_removes_the_screenshot(self):
         """The sharp screen blurred, like the lock's: it lives only in memory."""
-        from PIL import Image
-        shot = self.sb.run_dir / "xm-lock" / "screen.png"
-        shot.parent.mkdir()
-        Image.new("RGB", SCREEN, (40, 120, 40)).save(shot)
-        self.sb.stub("xm-lock-image", LOG_STUB + f"echo {shot}\n")
+        shot = self.green_screen()
         self.start("xm-splash", "goodbye", "poweroff")
         wait_for(self.splash_window, 10, what="the goodbye screen")
         wait_for(lambda: "systemctl poweroff" in self.sb.calls(), 5, what="systemctl poweroff")
         self.assertFalse(shot.exists())
-        self.assertEqual(self.x.pixel(100, 100), (40, 120, 40), "the screenshot, behind the logo")
+        self.assertEqual(self.x.pixel(100, 100), GREEN, "the screenshot, behind the logo")
 
     def test_session_menu_says_goodbye_first(self):
         """Log out, reboot and shut down go through the goodbye screen; lock
@@ -511,11 +509,7 @@ class SplashTiming(SplashCase):
     def test_welcome_picture_comes_up_out_of_the_black(self):
         """X starts black for over a second: the picture popping on after it
         was a flash. On the root, before GTK's window; only brighter."""
-        from PIL import Image
-        login = self.sb.home / "login"
-        login.mkdir()
-        Image.new("RGB", (64, 36), GREEN).save(login / "background.png")
-        self.start("xm-splash", "welcome", XM_SPLASH_MAX="3", XM_LOGIN_DIR=str(login))
+        self.start("xm-splash", "welcome", XM_SPLASH_MAX="3", XM_LOGIN_DIR=self.login_picture())
         seen, end = [], time.monotonic() + 10
         while (not seen or seen[-1] != GREEN) and time.monotonic() < end:
             seen.append(self.x.pixel(100, 100))

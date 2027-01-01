@@ -327,11 +327,8 @@ class Panel:
 
     # what it looks like
     def build(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        for side in ("top", "bottom"):
-            getattr(outer, f"set_margin_{side}")(20)
-        for side in ("start", "end"):
-            getattr(outer, f"set_margin_{side}")(26)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                        margin_top=20, margin_bottom=20, margin_start=26, margin_end=26)
         title = label("Theme", "title")
         title.set_margin_start(8)
         outer.pack_start(title, False, False, 4)
@@ -358,16 +355,13 @@ class Panel:
             self.choice.set_hue, max(0, min(round(v / HUE_STEP) * HUE_STEP, 360 - HUE_STEP))) or True)
         outer.pack_start(self.scale, False, False, 0)
 
-        foot = Gtk.Box(spacing=16)
+        foot = Gtk.Box(spacing=16, margin_top=12, margin_start=8, margin_end=8)
         for cap, text, click in (("Enter", "use it", self.use), ("Esc", "leave it", self.leave)):
             line = Gtk.Box(spacing=8)
             line.pack_start(label(cap, "cap"), False, False, 0)
             line.pack_start(label(text, "desc"), False, False, 0)
             foot.pack_start(clickable(line, click=click), False, False, 0)
         foot.pack_end(label("\u2190 \u2192  your own", "or"), False, False, 0)
-        foot.set_margin_top(12)
-        foot.set_margin_start(8)
-        foot.set_margin_end(8)
         outer.pack_start(foot, False, False, 0)
         return outer
 

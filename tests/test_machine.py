@@ -1,11 +1,6 @@
 """This computer as a test machine: keeping it awake with the lid closed
-(xm-hold), the throwaway virtual machine (xm-vm) and the backup onto a USB
-drive (xm-backup). QEMU, lsblk and logind are stubs; restic is the real one
-where it is installed, on a folder in the sandbox."""
-import json
-import os
-import pty
-import select
+(xm-hold) and the throwaway virtual machine (xm-vm). QEMU and logind are
+stubs."""
 import shutil
 import subprocess
 import time
@@ -13,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from test_hardware import Case
-from xmtest import LOG_STUB, REPO, wait_for
+from xmtest import LOG_STUB, wait_for
 
 # as the real one: runs the command after its options
 INHIBIT = LOG_STUB + 'while [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n'
@@ -165,172 +160,6 @@ class Vm(Case):
         self.vm("new", "../x", iso, code=1)
         self.vm("new", "y", "/nonexistent.iso", code=1)
         self.assertEqual(len(self.started()), 1)
-
-
-# restic where it isn't installed (GitLab's): says what the real one says
-RESTIC = LOG_STUB + """case "$*" in
-  *" init"*) mkdir -p "$2"; exit 0 ;;
-  *" backup "*) [ -n "$XM_RC" ] && exit "$XM_RC"
-    echo '{"message_type":"status","percent_done":0.5}'
-    echo "{\\"message_type\\":\\"error\\",\\"error\\":{},\\"item\\":\\"$XM_ETC/shadow\\"}"
-    [ -n "$XM_UNREAD" ] && echo "{\\"message_type\\":\\"error\\",\\"error\\":{},\\"item\\":\\"$XM_UNREAD\\"}"
-    echo '{"message_type":"summary","data_added":2000000,"data_added_packed":1500000}'; exit 3 ;;
-esac
-"""
-
-
-class Backup(Case):
-    real = ("xm-backup",)
-
-    def setUp(self):
-        super().setUp()
-        self.drive = self.sb.root / "media/Backup drive"
-        self.drive.mkdir(parents=True)
-        self.sb.env["XM_ETC"] = str(self.sb.root / "etc")
-        (self.sb.root / "etc").mkdir()
-        (self.sb.root / "etc/fstab").write_text("old\n")
-        self.sb.stub("restic", RESTIC)
-        self.sb.stub("xm-hold", LOG_STUB + 'shift; exec "$@"\n')
-        self.plug()
-        self.data, self.state = self.sb.home / ".local/share/xm-backup", self.sb.home / ".local/state/xm-backup"
-        config = self.sb.home / ".config/xm-backup"
-        config.mkdir(parents=True)
-        (config / "folders").write_text("# c\n~/work\n")
-        (config / "skip").write_text("# c\n~/work/big\nnode_modules\n")
-        for name in ("work/a.txt", "work/big/huge", "work/x/node_modules/lib.js"):
-            path = self.sb.home / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f"{name}\n")
-
-    def plug(self, there=True):
-        disk = {"name": "sda", "tran": "usb", "fstype": None, "model": "Stick", "children": [
-            {"name": "sda1", "tran": None, "fstype": "ext4", "label": "Backup drive", "uuid": "1234-ABCD", "mountpoint": str(self.drive)}]}
-        listed = json.dumps({"blockdevices": [{"name": "nvme0n1", "tran": "nvme", "fstype": "ext4", "uuid": "root", "mountpoint": "/"}] + [disk] * there})
-        self.sb.stub("lsblk", LOG_STUB + f"cat <<'E'\n{listed}\nE\n")
-
-    def backup(self, *args, code=0):
-        r = self.sb.run("xm-backup", *args)
-        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
-        return r.stdout + r.stderr
-
-    def chosen(self):
-        self.data.mkdir(parents=True)
-        (self.data / "password").write_text("test\n")
-        self.state.mkdir(parents=True)
-        (self.state / "drive").write_text("1234-ABCD\n")
-        (self.drive / "frostmonad-backup").mkdir()
-
-    def setup(self, *answers):
-        """xm-backup setup on a terminal: what it says; its exit code."""
-        pid, fd = pty.fork()
-        if pid == 0:
-            os.execvpe(str(REPO / "xmonad/bin/xm-backup"), ["xm-backup", "setup"], self.sb.env)
-        out, answers, end = "", list(answers), time.monotonic() + 20
-        while time.monotonic() < end:
-            if select.select([fd], [], [], 0.05)[0]:
-                try:
-                    out += os.read(fd, 4096).decode()
-                except OSError:
-                    break
-            elif answers and out.rstrip(" ").endswith(("]", "assword:", "again:")):
-                os.write(fd, (answers.pop(0) + "\n").encode())
-                out += "\n"
-        os.close(fd)
-        return out, os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-
-    def test_setting_it_up(self):
-        out, code = self.setup("", "my word", "another")
-        self.assertEqual(code, 1, out)
-        self.assertIn("they weren't the same", out)
-        self.assertFalse((self.state / "drive").exists())
-        out, code = self.setup("", "my word", "my word")
-        self.assertEqual(code, 0, out)
-        self.assertIn("WRITE IT DOWN", out)
-        self.assertNotIn("my word", out.replace("\r", ""))
-        self.assertEqual((self.data / "password").stat().st_mode & 0o777, 0o600)
-        self.assertFalse([c for c in self.sb.calls() if "my word" in c], "anybody here can read a command's words")
-        wait_for(lambda: any("Backed up" in p for p in self.popups()), what="the first one")
-
-    def test_off_unless_you_name_folders(self):
-        self.chosen()
-        (self.sb.home / ".config/xm-backup/folders").write_text("# a comment alone\n")
-        for args in ((), ("run",), ("setup",)):
-            self.assertIn("The backup is off: name folders in BACKUP", self.backup(*args, code=1))
-        self.backup("plugged", "device_mounted", "1234-ABCD")
-        time.sleep(0.4)
-        self.assertFalse([c for c in self.sb.calls() if c.startswith(("restic", "xm-hold"))])
-        self.assertFalse([line for line in (REPO / "config/xm-backup/folders").read_text().splitlines() if line[0] != "#"], "it comes switched on")
-
-    def test_as_the_drive_comes(self):
-        self.backup("plugged", "device_mounted", "1234-ABCD")      # never set up
-        self.chosen()
-        for event, uuid in (("device_added", "1234-ABCD"), ("device_mounted", "other"), ("device_mounted", ""), ("device_mounted", "None")):
-            self.backup("plugged", event, uuid)
-        time.sleep(0.4)
-        self.assertFalse([c for c in self.sb.calls() if c.startswith("restic")])
-        self.backup("plugged", "device_mounted", "1234-ABCD")
-        wait_for(lambda: any("Backed up 1.5 MB new, under a minute" in p for p in self.popups()), what="the backup")
-        call, = [c for c in self.sb.calls() if " backup " in c and c.startswith("restic")]
-        self.assertTrue(call.endswith(f"{self.sb.home}/work {self.sb.root}/etc {self.state}/system"), call)
-        skip = (self.state / "skip").read_text().splitlines()
-        self.assertEqual(skip[:2], [f"{self.sb.home}/work/big", "node_modules"])
-        self.assertIn(str(self.data), skip, "the password would go onto the drive")
-        self.assertIn("-u low", self.popups()[-1], "/etc/shadow is root's: no news")
-        self.sb.clear_calls()
-        self.backup("plugged", "device_mounted", "1234-ABCD")      # again within the hour
-        time.sleep(0.4)
-        self.assertFalse([c for c in self.sb.calls() if c.startswith("restic")])
-
-    def test_what_went_wrong_is_said(self):
-        self.assertIn("xm-backup setup", self.backup(code=1))
-        self.chosen()
-        self.sb.env["XM_UNREAD"] = "/home/x/locked"
-        self.backup()
-        self.assertIn("1 file couldn't be read: /home/x/locked", self.log())
-        for rc, why in (("12", "isn't the drive's"), ("10", "isn't on the drive any more"), ("1", "restic ended with 1")):
-            self.sb.env["XM_RC"] = rc
-            self.assertIn(why, self.backup(code=1))
-            self.assertIn("Not backed up", self.log())
-        (self.drive / "frostmonad-backup").rmdir()
-        self.assertIn("pulled out", self.backup(code=1))
-        self.plug(there=False)
-        self.assertRegex(self.backup(code=1), r"isn't plugged in. The last one: today at \d\d:\d\d")
-
-    @unittest.skipUnless(Path("/usr/bin/restic").exists(), "restic isn't installed")
-    def test_with_the_real_restic(self):
-        self.sb.unstub("restic")
-        out, code = self.setup("1", "my word", "my word")
-        self.assertEqual(code, 0, out)
-        wait_for(lambda: any("Backed up" in p for p in self.popups()), 20, what="the first one")
-        self.backup()
-        restic = lambda *args: self.sb.run("/usr/bin/restic", "-r", self.drive / "frostmonad-backup", "--password-file", self.data / "password", *args, check=True).stdout
-        self.assertEqual(len(json.loads(restic("snapshots", "--json"))), 2)
-        saved = restic("ls", "latest")
-        for there in (f"{self.sb.home}/work/a.txt", f"{self.sb.root}/etc/fstab", f"{self.state}/system/kernel.txt"):
-            self.assertIn(f"{there}\n", saved)
-        for not_there in ("huge", "lib.js", "password"):
-            self.assertNotIn(not_there, saved)
-        out, code = self.setup("1", "wrong")
-        self.assertIn("that isn't its password", out)
-        self.assertEqual((self.data / "password").read_text(), "my word\n", "the right one went")
-
-
-class Ejecting(Case):
-    real = ("xm-usb-menu",)
-
-    def test_an_open_backup_is_closed_first(self):
-        self.assertIn('run("xm-backup", "close")', (REPO / "xmonad/bin/xm-usb-menu").read_text())
-
-    def test_what_udiskie_tells_the_backup(self):
-        """install.sh's hook, only with BACKUP (test_scripts): it fills in the drive itself, with no shell between."""
-        self.assertNotIn("xm-backup plugged", (REPO / "xmonad/xmonad.hs").read_text())
-        self.assertIn("--event-hook 'xm-backup plugged {event} {id_uuid}'", (REPO / "install.sh").read_text())
-        try:
-            from udiskie.config import DeviceFilter
-        except ImportError:
-            self.skipTest("udiskie isn't installed")
-        self.assertIn("id_uuid", DeviceFilter.VALID_PARAMETERS)
 
 
 if __name__ == "__main__":

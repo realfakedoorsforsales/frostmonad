@@ -108,17 +108,21 @@ APPS = (("tg", telegram), ("freetube", youtube), ("steam", steam), ("sgnl", sign
 
 # --- the choices -------------------------------------------------------------
 
+def split(link):
+    try:
+        return urlsplit(link)
+    except ValueError:   # not an address after all: the browser may say why
+        return urlsplit("")
+
+
 def choices(link):
-    """[(menu line, program, what it is given, a browser?)]"""
+    """{menu line: (program, what it is given, a browser?)}"""
     from gi.repository import Gio   # after the fork, and only when needed: 0.1 s
     found = []
-    try:
-        u = urlsplit(link)
-        own = [(scheme, given) for scheme, takes in APPS if u.hostname and (given := takes(u))]
-    except ValueError:   # not an address after all: the browser may say why
-        own = []
-    for scheme, given in own:
-        if app := Gio.AppInfo.get_default_for_uri_scheme(scheme):
+    u = split(link)
+    for scheme, takes in APPS:
+        given = u.hostname and takes(u)
+        if given and (app := Gio.AppInfo.get_default_for_uri_scheme(scheme)):
             found.append((app, given, False))
     last = STATE.read_text().strip() if STATE.exists() else ""
     browsers = [a for a in Gio.AppInfo.get_all_for_type("x-scheme-handler/https") if a.get_id() != OURS]
@@ -140,10 +144,7 @@ def pick(link):
         return None
     if len(lines) == 1:
         return next(iter(lines.values()))
-    try:
-        where = urlsplit(link).hostname or "link"
-    except ValueError:
-        where = "link"
+    where = split(link).hostname or "link"
     where = where if len(where) <= 40 else "…" + where[-39:]   # the end tells whose it is
     r = subprocess.run(["xm-dmenu", "-l", str(len(lines)), "-p", f"Open {where} in"],
                        input="\n".join(lines), capture_output=True, text=True, check=False)

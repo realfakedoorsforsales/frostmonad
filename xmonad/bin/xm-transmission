@@ -24,7 +24,6 @@ import re
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 CLASS = "transmission-gtk"
@@ -58,12 +57,10 @@ def managed(w):
 
 
 def show(w):
-    if not managed(w):
+    if managed(w):
+        subprocess.run(["xm-popjump", hex(int(w))], check=False)   # the window grows as you land
+    else:
         subprocess.run(["xdotool", "windowmap", w], check=False)
-    elif out("xdotool", "getactivewindow").strip() != w:   # as xm-popjump: the window grows as you land
-        subprocess.run(["xprop", "-id", w, "-f", "_XM_JUMP", "32c", "-set", "_XM_JUMP", "1"], check=False)
-        time.sleep(0.04)
-        subprocess.run(["xprop", "-id", w, "-f", "_XM_JUMP_GO", "32c", "-set", "_XM_JUMP_GO", "1"], check=False)
 
 
 def icon_runs(w):

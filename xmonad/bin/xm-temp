@@ -5,7 +5,7 @@
 # (read, not $(<...): no subshell per file, the bar runs this every 5 s)
 sys=${XM_SYS:-/sys}   # tests point it at a fake tree
 for h in "$sys"/class/hwmon/hwmon*; do
-  read -r name <"$h/name" 2>/dev/null; [[ $name == k10temp || $name == coretemp ]] || continue
+  read -r name 2>/dev/null <"$h/name"; [[ $name == k10temp || $name == coretemp ]] || continue
   read -r t <"$h/temp1_input"; t=$((t / 1000))
   if ((t >= 85)); then c='#ff7b72'; elif ((t >= 70)); then c='#f2cc60'; else c='#bbbbbb'; fi
   printf '<fc=%s>%3s°</fc>\n' "$c" "$t"

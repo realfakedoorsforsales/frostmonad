@@ -17,7 +17,6 @@
 #   config/x11/xsessionrc                  -> ~/.xsessionrc (names the session "xmonad")
 #   config/x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
 #   config/xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
-#   (BACKUP, BACKUP_SKIP in config/settings -> ~/.config/xm-backup/, for xm-backup)
 #   config/wallpapers/*.jpg                -> ~/Pictures/Wallpapers/ (only new ones: yours, and what you
 #                                             deleted, stay as they are)
 #   (unpainted copies of what has colours  -> ~/.local/share/xm-theme/, for the theme panel)
@@ -111,8 +110,6 @@ packages=(
 
 LAYOUTS='' LAYOUT_VARIANTS='' XKB_OPTIONS='' LOCATION='' THEME=purple PROGRAMS=() EXTRAS=()
 STARTUP=()                                   # settings from before 1.25.0 don't have it
-BACKUP=()                                    # nor these, before 1.26.0. Empty: no backup
-mapfile -t BACKUP_SKIP < <(sed "/^#/d; s|^~|$HOME|" "$cfg/xm-backup/skip")
 
 theme=()   # its four colours
 
@@ -135,12 +132,6 @@ settings() {
   [[ -n $LOCATION ]] || LOCATION=$(timezone_place)
   [[ $LOCATION =~ $place_like ]] || bad "LOCATION=$LOCATION isn't like 52.2:21.0"
   read_theme
-  for e in "${BACKUP[@]}"; do
-    [[ $e == /* && $e != *$'\n'* ]] || bad "BACKUP: $e isn't a folder's whole path, like ~/Documents"
-  done
-  for e in "${BACKUP_SKIP[@]}"; do
-    [[ -n $e && $e != "#"* && $e != *$'\n'* ]] || bad "BACKUP_SKIP: \"$e\" is no folder or name to leave out"
-  done
   for e in "${EXTRAS[@]}"; do
     [[ $e =~ ^(amd|kbd-light|login-screen|net-panel|battery-off|torrents)$ ]] || bad "EXTRAS has no part called $e"
   done
@@ -160,12 +151,16 @@ system_keyboard() {
   [[ ! -r $file ]] || sed -n "s/^$1=\"\?\([^\"]*\)\"\?\$/\1/p" "$file" | tail -n 1
 }
 
+time_zone() {   # Europe/Berlin
+  local file
+  file=$(readlink -f "$root/etc/localtime" 2>/dev/null) || file=
+  echo "${file#*/zoneinfo/}"
+}
+
 # The time zone's city, from the system's own table ("+5215+02100", degrees
 # and minutes, sometimes seconds). Unknown (UTC): Greenwich.
 timezone_place() {
-  local zone table=/usr/share/zoneinfo/zone.tab
-  zone=$(readlink -f "$root/etc/localtime" 2>/dev/null) || zone=
-  awk -v zone="${zone#*/zoneinfo/}" '
+  awk -v zone="$(time_zone)" '
     function degrees(s,   sign, d, m) {   # +DDMM[SS] or +DDDMM[SS]
       sign = substr(s, 1, 1) == "-" ? -1 : 1; s = substr(s, 2)
       d = length(s) % 2 ? 3 : 2; m = substr(s, d + 1, 2)
@@ -174,7 +169,7 @@ timezone_place() {
     $3 == zone && match(substr($2, 2), /[+-]/) {
       print degrees(substr($2, 1, RSTART)) ":" degrees(substr($2, RSTART + 1)); found = 1; exit
     }
-    END { if (!found) print "51.5:0.0" }' "$table" 2>/dev/null || echo 51.5:0.0
+    END { if (!found) print "51.5:0.0" }' /usr/share/zoneinfo/zone.tab 2>/dev/null || echo 51.5:0.0
 }
 
 # The files that hold something of yours are made here, laid out as in the
@@ -256,22 +251,6 @@ make_yours() {
     /^ *-- programs: install.sh/ { printf "%s", ENVIRON["ROWS"]; skip = 1 }
     /^ *-- at login: install.sh/ { printf "%s", ENVIRON["LOGINS"]; skip = 1 }' \
     "$src/xmonad/xmonad.hs" >"$made/xmonad/xmonad.hs"
-
-  # the backup, off without BACKUP: which folders, what in them not, and who
-  # tells it that its drive is in
-  mkdir -p "$made/config/xm-backup"
-  if ((${#BACKUP[@]})); then
-    sed -i "s/^\(  spawnOnce \"udiskie .*\)\"\$/\1 --event-hook 'xm-backup plugged {event} {id_uuid}'\"/" "$made/xmonad/xmonad.hs"
-    command -v restic >/dev/null || missing_programs+=("The backup (BACKUP): restic isn't installed")
-  fi
-  {
-    grep '^#' "$cfg/xm-backup/folders"
-    if ((${#BACKUP[@]})); then printf '%s\n' "${BACKUP[@]}"; fi
-  } >"$made/config/xm-backup/folders"
-  {
-    grep '^#' "$cfg/xm-backup/skip"
-    if ((${#BACKUP_SKIP[@]})); then printf '%s\n' "${BACKUP_SKIP[@]}"; fi
-  } >"$made/config/xm-backup/skip"
 
   paint
 
@@ -366,7 +345,7 @@ swatch() { # colours, as blocks on the terminal
 }
 
 questions() {
-  local place=$LOCATION e c n i zone extras=() had=$THEME mine=
+  local place=$LOCATION e c n i extras=() had=$THEME mine=
   local -A about=(
     [net-panel]="The net panel (Alt+Ctrl+/) shows which program talks to whom. For that anyone in
    the group sudo may run one small reading program as root, without a password. Add it?"
@@ -377,7 +356,6 @@ questions() {
     [amd]="Load the AMD graphics driver before the disk password? Only if you know a black
    screen there; it rebuilds the boot image."
     [kbd-light]="Light the keyboard while you type the disk password? It rebuilds the boot image.")
-  zone=$(readlink -f "$root/etc/localtime" 2>/dev/null) || zone=
   cat <<EOF
 
 This installs a light xmonad desktop beside Ubuntu's own, version $(cat "$src/VERSION").
@@ -395,7 +373,7 @@ EOF
     XKB_OPTIONS=${XKB_OPTIONS:+$XKB_OPTIONS,}lv3:ralt_alt
   fi
   while :; do
-    ask "2. Where you are, latitude:longitude, for the night light (${zone#*/zoneinfo/})?" "$place"
+    ask "2. Where you are, latitude:longitude, for the night light ($(time_zone))?" "$place"
     [[ ${REPLY// /} =~ $place_like ]] && { LOCATION=${REPLY// /}; break; }
     echo "   that isn't like 52.5:13.4"
   done
@@ -555,9 +533,7 @@ copies() {
     "$cfg/x11/xinputrc" ~/.xinputrc \
     "$(pick config/terminator/config)" ~/.config/terminator/config \
     "$cfg/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf \
-    "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme \
-    "$(pick config/xm-backup/folders)" ~/.config/xm-backup/folders \
-    "$(pick config/xm-backup/skip)" ~/.config/xm-backup/skip
+    "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme
   printf '%s\t%s\n' "$made/plain" ~/.local/share/xm-theme   # for xm-theme
   for d in dunst picom gammastep; do printf '%s\t%s\n' "$(pick config/$d)" ~/.config/"$d"; done
   for f in "$src"/xmonad/bin/xm-*; do printf '%s\t%s\n' "$(pick "xmonad/bin/${f##*/}")" ~/.local/bin/"${f##*/}"; done
@@ -573,13 +549,13 @@ wallpapers() {
 system_files() {
   local f
   for f in "$cfg"/system/xorg.conf.d/*.conf; do
-    printf '%s\t' base "$(pick "config/system/xorg.conf.d/${f##*/}")" "$root/etc/X11/xorg.conf.d/${f##*/}"; echo 644
+    printf '%s\t%s\t%s\t644\n' base "$(pick "config/system/xorg.conf.d/${f##*/}")" "$root/etc/X11/xorg.conf.d/${f##*/}"
   done
   for f in "$cfg"/system/udev/*.rules; do
-    printf '%s\t' base "$f" "$root/etc/udev/rules.d/${f##*/}"; echo 644
+    printf '%s\t%s\t%s\t644\n' base "$f" "$root/etc/udev/rules.d/${f##*/}"
   done
   for f in "$cfg"/system/upower/*.conf; do
-    printf '%s\t' battery-off "$f" "$root/etc/UPower/UPower.conf.d/${f##*/}"; echo 644
+    printf '%s\t%s\t%s\t644\n' battery-off "$f" "$root/etc/UPower/UPower.conf.d/${f##*/}"
   done
   printf '%s\t%s\t%s\t%s\n' \
     amd "$cfg/system/dracut/xm-amdgpu.conf" "$root/etc/dracut.conf.d/xm-amdgpu.conf" 644 \
@@ -611,10 +587,14 @@ launcher_types() {
 
 listed() { grep -qsxF -- "$1" "$manifest"; }
 list() { listed "$1" || echo "$1" >>"$manifest"; }
+unlist() { grep -vxF -- "$1" "$manifest" >"$manifest.tmp" || true; mv "$manifest.tmp" "$manifest"; }
+
+same() { diff -rq "$1" "$2" >/dev/null 2>&1; }   # two files, or two folders
 
 # The line in ~/.bashrc that loads the history settings.
 # shellcheck disable=SC2016  # $HOME is for ~/.bashrc to fill in
 bash_line='. "$HOME/.config/bash/history.bash"   # one history for every terminal, Ctrl+R (xmonad setup)'
+bash_line_there() { grep -qsF .config/bash/history.bash ~/.bashrc; }
 
 # --- --check -----------------------------------------------------------------
 
@@ -625,11 +605,11 @@ check() {
   echo ":: installed files (./install.sh --no-apt copies them again)"
   while IFS=$'\t' read -r from to; do
     if [[ ! -e $to ]]; then echo "   missing: $to"
-    elif ! diff -rq "$from" "$to" >/dev/null 2>&1; then echo "   differs: $to"
+    elif ! same "$from" "$to"; then echo "   differs: $to"
     else continue; fi
     found=1
   done < <(copies)
-  if ! grep -qsF .config/bash/history.bash ~/.bashrc; then
+  if ! bash_line_there; then
     echo "   ~/.bashrc doesn't load ~/.config/bash/history.bash"; found=1
   fi
   echo ":: system files (./install.sh copies them, with sudo)"
@@ -659,19 +639,22 @@ system_ours() { listed "$1" || sudo grep -qsF install.sh "$1"; }
 
 load_transmission() { sudo apparmor_parser -r "$root/etc/apparmor.d/transmission"; }
 
+# Where the login screen's settings are linked in for GDM, and its image's folder.
+login_link=$root/usr/share/gdm/dconf/95-xm-login-screen
+login_dir=$root/var/lib/xm-login
+
 install_system() {
-  local part from to perm changed=' ' f p link=$root/usr/share/gdm/dconf/95-xm-login-screen
-  local login_dir=$root/var/lib/xm-login
+  local part from to perm changed=' ' f p
   mkdir -p ~/.config; touch "$manifest"
 
   # fd 3: sudo must not read the list
   while IFS=$'\t' read -r -u 3 part from to perm; do
     wanted "$part" || continue
-    if [[ $part == amd && ! -e $sysfs/bus/pci/drivers/amdgpu ]]; then
+    if [[ $part == amd ]] && ! fits amd; then
       echo "!! amd: no card here uses the amdgpu driver, left out"; continue
-    elif [[ $part == kbd-light && ! -e $sysfs/class/leds/asus::kbd_backlight ]]; then
+    elif [[ $part == kbd-light ]] && ! fits kbd-light; then
       echo "!! kbd-light: no ASUS keyboard light here, left out"; continue
-    elif [[ $part == login-screen && ! -d $root/etc/gdm3 ]]; then
+    elif [[ $part == login-screen ]] && ! fits login-screen; then
       echo "!! login-screen: GDM isn't installed, left out"; continue
     elif [[ $part == torrents && ! -e $root/etc/apparmor.d/transmission ]]; then
       echo "!! torrents: no AppArmor profile holds Transmission back here, left out"; continue
@@ -719,7 +702,7 @@ install_system() {
   if [[ $changed == *" torrents:"* ]] && ! load_transmission; then
     f=$root/etc/apparmor.d/local/transmission-gtk
     sudo rm -f "$f"
-    grep -vxF "$f" "$manifest" >"$manifest.tmp" || true; mv "$manifest.tmp" "$manifest"
+    unlist "$f"
     load_transmission || true
     echo "!! torrents: Transmission's AppArmor profile doesn't load with the rule, taken out again" >&2
   fi
@@ -741,10 +724,10 @@ install_system() {
   # and is linked in there, as Debian's own 90-debian-settings is. The image
   # goes in a folder of yours that GDM can read, so xm-login-image can keep
   # it current without sudo.
-  if wanted login-screen && [[ -d $root/etc/gdm3 ]]; then
+  if wanted login-screen && fits login-screen; then
     f=$root/etc/gdm3/xm-login-screen.dconf
-    if [[ $changed == *xm-login-screen.dconf* || $(readlink "$link") != "$f" ]]; then
-      sudo ln -sfn "$f" "$link"
+    if [[ $changed == *xm-login-screen.dconf* || $(readlink "$login_link") != "$f" ]]; then
+      sudo ln -sfn "$f" "$login_link"
       sudo "$root/usr/share/gdm/generate-config"
       echo "   the login screen changes the next time it shows"
     fi
@@ -772,7 +755,7 @@ restore() {
 }
 
 uninstall_system() {
-  local part from to _ gone=' ' link=$root/usr/share/gdm/dconf/95-xm-login-screen
+  local part from to _ gone=' '
   echo ":: system files"
   while IFS=$'\t' read -r -u 3 part from to _; do
     sudo test -e "$to" || continue
@@ -793,26 +776,26 @@ uninstall_system() {
     echo '   rebuilding the initramfs of every installed kernel'
     sudo update-initramfs -u -k all || echo "!! the initramfs rebuild failed (is /boot full?): sudo update-initramfs -u -k all" >&2
   fi
-  if [[ -L $link && $(readlink "$link") == "$root/etc/gdm3/xm-login-screen.dconf" ]]; then
-    sudo rm -f "$link"
+  if [[ -L $login_link && $(readlink "$login_link") == "$root/etc/gdm3/xm-login-screen.dconf" ]]; then
+    sudo rm -f "$login_link"
     sudo "$root/usr/share/gdm/generate-config"
     echo "   the login screen is Ubuntu's again"
   fi
-  if [[ -d $root/var/lib/xm-login ]]; then
-    sudo rm -rf "$root/var/lib/xm-login"
-    echo "   removed $root/var/lib/xm-login"
+  if [[ -d $login_dir ]]; then
+    sudo rm -rf "$login_dir"
+    echo "   removed $login_dir"
   fi
 }
 
 uninstall_home() {
-  local from to path tmp bin
+  local from to path tmp data=${XDG_DATA_HOME:-$HOME/.local/share}/xmonad cache=${XDG_CACHE_HOME:-$HOME/.cache}/xmonad
   local -A ours=()
   echo ":: your home"
   while IFS=$'\t' read -r from to; do ours[$to]=$from; done < <(copies; wallpapers)
   while IFS= read -r path; do
     [[ $path == "$HOME"/?* && $path != *..* ]] || continue   # system files: above
     if [[ -e $path || -L $path ]]; then
-      if [[ -n ${ours[$path]:-} ]] && ! diff -rq "${ours[$path]}" "$path" >/dev/null 2>&1; then
+      if [[ -n ${ours[$path]:-} ]] && ! same "${ours[$path]}" "$path"; then
         mv "$path" "$path.changed-$stamp"
         echo "   $path isn't as in the repo: kept as ${path##*/}.changed-$stamp"
       else
@@ -828,7 +811,7 @@ uninstall_home() {
       *) rmdir --ignore-fail-on-non-empty "${path%/*}" 2>/dev/null || true ;;
     esac
   done <"$manifest"
-  if grep -qsF .config/bash/history.bash ~/.bashrc; then
+  if bash_line_there; then
     tmp=$(mktemp)
     perl -0pe 's/\n?^[^\n]*\.config\/bash\/history\.bash[^\n]*\n//mg' ~/.bashrc >"$tmp"
     cat "$tmp" >~/.bashrc   # written in place: it may be a link
@@ -843,11 +826,9 @@ uninstall_home() {
   fi
   rm -f ~/.local/state/xm-first-login
   # the compiled xmonad.hs would go on running without its source
-  for bin in "${XDG_DATA_HOME:-$HOME/.local/share}" "${XDG_CACHE_HOME:-$HOME/.cache}"; do
-    rm -f "$bin"/xmonad/xmonad-*-linux "$bin"/xmonad/xmonad.errors
-  done
-  rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/xmonad/build"
-  rmdir "${XDG_DATA_HOME:-$HOME/.local/share}/xmonad" "${XDG_CACHE_HOME:-$HOME/.cache}/xmonad" 2>/dev/null || true
+  rm -f "$data"/xmonad-*-linux "$data/xmonad.errors" "$cache"/xmonad-*-linux "$cache/xmonad.errors"
+  rm -rf "$cache/build"
+  rmdir "$data" "$cache" 2>/dev/null || true
   rm -f "$manifest"
 }
 
@@ -923,7 +904,7 @@ put() { # source destination
   local from=$1 to=$2 new=0
   # the same already: left alone. picom starts itself again when its files are
   # written, changed or not: the whole screen is drawn anew for nothing.
-  if [[ -e $to && ! -L $to ]] && diff -rq "$from" "$to" >/dev/null 2>&1 && [[ ! -x $from || -x $to ]]; then
+  if [[ -e $to && ! -L $to ]] && same "$from" "$to" && [[ ! -x $from || -x $to ]]; then
     list "$to"
     return 0
   fi
@@ -932,7 +913,7 @@ put() { # source destination
     :   # ours
   elif [[ -d $to && ! -L $to ]] && rmdir "$to" 2>/dev/null; then
     :   # was an empty folder
-  elif [[ -L $to ]] || { [[ -e $to ]] && ! diff -rq "$from" "$to" >/dev/null 2>&1; }; then
+  elif [[ -L $to ]] || { [[ -e $to ]] && ! same "$from" "$to"; }; then
     mv "$to" "$to.bak-$stamp"
     echo "   moved old $to to $to.bak-$stamp"
   fi
@@ -947,9 +928,7 @@ put() { # source destination
 }
 
 echo ":: copying"
-mkdir -p ~/.config ~/.local/bin
-chmod +x "$src"/xmonad/bin/xm-* "$src/xmonad/build"
-chmod +x "$cfg/autorandr/postswitch"
+chmod +x "$src"/xmonad/bin/xm-* "$src/xmonad/build" "$cfg/autorandr/postswitch"
 while IFS=$'\t' read -r from to; do
   mkdir -p "$(dirname "$to")"
   put "$from" "$to"
@@ -961,7 +940,7 @@ busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DB
 while read -r path; do
   if [[ $path == "$HOME"/.local/bin/xm-* && ! -e $src/xmonad/bin/${path##*/} ]]; then
     rm -f "$path"
-    grep -vxF "$path" "$manifest" >"$manifest.tmp"; mv "$manifest.tmp" "$manifest"
+    unlist "$path"
     echo "   removed $path (gone from the repo)"
   fi
 done < <(cat "$manifest")
@@ -977,7 +956,7 @@ if [[ ! -e $hist && -s ~/.bash_history ]]; then
    else sed '/^#[0-9]\+$/d; s/^/#0\n/' ~/.bash_history; fi >"$hist")
   echo "   ~/.bash_history copied into $hist"
 fi
-if ! grep -qsF .config/bash/history.bash ~/.bashrc; then
+if ! bash_line_there; then
   printf '\n%s\n' "$bash_line" >>~/.bashrc
   echo "   ~/.bashrc: one line added at the end (open terminals: . ~/.bashrc)"
 fi
@@ -1012,12 +991,8 @@ fi
 for p in "${missing_programs[@]}"; do echo "!! $p: install it, or change it in config/settings"; done
 
 echo ":: compiling xmonad"
-if xmonad --recompile; then
-  echo "   ok"
-else
-  echo "!! xmonad.hs did not build (or xmonad is not installed): fix it before logging in" >&2
-  exit 1
-fi
+xmonad --recompile || stop "xmonad.hs did not build (or xmonad is not installed): fix it before logging in"
+echo "   ok"
 
 if git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
   echo ":: git hooks"

@@ -18,8 +18,8 @@ while read -r iface dest _ _ _ _ metric _; do
 done </proc/net/route 2>/dev/null
 [[ -d /sys/class/net/${dev:-x} ]] || dev=wlp3s0
 rx=0 tx=0
-read -r rx <"/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null
-read -r tx <"/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null
+read -r rx 2>/dev/null <"/sys/class/net/$dev/statistics/rx_bytes"
+read -r tx 2>/dev/null <"/sys/class/net/$dev/statistics/tx_bytes"
 now=${EPOCHREALTIME/[.,]/}   # microseconds
 
 pdev='' pnow='' prx='' ptx=''

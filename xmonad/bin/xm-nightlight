@@ -44,6 +44,8 @@ describe() { # "3400 K, 80% bright, sunset to sunrise"
   echo "${P[temp]} K, $b$(hours)"
 }
 
+decimal() { printf '%d.%02d' $(($1 / 100)) $(($1 % 100)); }   # PERCENT as gammastep wants it: 85 -> 0.85
+
 quarter() { # HH:MM -> HH:MM-HH:MM, the 15 min the colour takes to change
   local m=$((10#${1%:*} * 60 + 10#${1#*:} + 15))
   ((m < 1440)) || m=1439   # gammastep can't cross midnight here
@@ -56,7 +58,7 @@ configure() {
   local day light=1 warm=${P[temp]} dim lines from=${P[times]%-*} to=${P[times]#*-}
   day=$(sed -n 's/^temp-day=\([0-9]*\).*/\1/p' "$base" | tail -n 1)
   day=${day:-6500}
-  dim=$(printf '%d.%02d' $((P[brightness] / 100)) $((P[brightness] % 100)))
+  dim=$(decimal "${P[brightness]}")
   case ${P[hours]} in
     sun) ;;
     always) day=$warm light=$dim ;;
@@ -111,7 +113,7 @@ fade_off() {
 }
 show() { # TEMP BRIGHTNESS
   local b
-  b=$(printf '%d.%02d' $(($2 / 100)) $(($2 % 100)))
+  b=$(decimal "$2")
   gammastep -m randr -P -O "$1" -b "$b:$b" >/dev/null 2>&1
 }
 

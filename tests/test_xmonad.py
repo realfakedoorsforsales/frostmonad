@@ -95,6 +95,21 @@ class XmonadCase(unittest.TestCase):
         i = w.info()
         return i and (i["x"], i["y"], i["width"], i["height"], i["border"]) == (0, 0, *SCREEN, 0)
 
+    def start_watcher(self):
+        """The real xm-loading, by path: what xmonad's own start-up runs is a
+        logging stub here, so each test decides whether a watcher runs."""
+        proc = self.sb.popen(str(BIN / "xm-loading"))
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        time.sleep(0.5)
+        return proc
+
+    def marks(self, w):
+        return self.x.prop(w.id, "_XM_LOADING"), self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY")
+
+    def puffs(self):
+        return self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split()
+
 
 class FirstLogin(XmonadCase):
     """install.sh's questions leave a mark: the help window opens by itself, once."""
@@ -255,17 +270,13 @@ class PopUpsStayOnTop(XmonadCase):
         self.assertTrue(self.above(popup, self.window(cls="New", map_raised=True)), "it covers the pop-up")
 
     def test_a_closing_window_s_puff_goes_under_it(self):
-        loading = self.sb.popen(str(BIN / "xm-loading"))
-        self.addCleanup(loading.wait, 5)
-        self.addCleanup(loading.terminate)
-        time.sleep(0.5)
+        self.start_watcher()
         w = self.window(cls="Closes")
         wait_for(lambda: self.x.prop(w.id, "_XM_LOADING") is None, 3, what="it to open")
         popup = Window(self.x, cls="Dunst", size="300x100", popup=True, window_type="notification")
         self.addCleanup(popup.close)
         w.close(hide_first=True)
-        puff = int(wait_for(lambda: self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split(),
-                            1, 0.005, what="the puff")[0])
+        puff = int(wait_for(self.puffs, 1, 0.005, what="the puff")[0])
         order = top_first(self.x)
         self.assertLess(order.index(popup.id), order.index(puff), "it blurred the pop-up")
 
@@ -358,9 +369,7 @@ class Fullscreen(XmonadCase):
 
     def in_front(self, *wins):
         """Which of these is on top (of those shown)."""
-        out = self.x._run("xwininfo", "-root", "-children").stdout   # top first
-        order = [int(i, 16) for i in re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", out)]
-        return next(w for i in order for w in wins if w.id == i and w.mapped())
+        return next(w for i in top_first(self.x) for w in wins if w.id == i and w.mapped())
 
     def go(self, w, key="alt+Tab"):
         self.x.key(key)
@@ -719,6 +728,19 @@ class AltTab(XmonadCase):
         wait_for(lambda: active() == seen[-2], what="back to the previous window")
 
 
+def two_monitors(case):
+    """A screen of two monitors side by side, and xmonad on it."""
+    sb = Sandbox()
+    case.addCleanup(sb.cleanup)
+    x = Xvfb(sb, size=(2 * SCREEN[0], SCREEN[1]))
+    case.addCleanup(x.stop)
+    x._run("xrandr", "--setmonitor", "A", f"{SCREEN[0]}/500x{SCREEN[1]}/300+0+0", "screen")
+    x._run("xrandr", "--setmonitor", "B", f"{SCREEN[0]}/500x{SCREEN[1]}/300+{SCREEN[0]}+0", "none")
+    xm = Xmonad(x)
+    case.addCleanup(xm.stop)
+    return x, xm
+
+
 # Stand-ins for the help window and the net panel: a window with its class,
 # open 10 s
 def toggled_stub(cls):
@@ -777,10 +799,7 @@ class ToggledWindows(XmonadCase):
     def test_brought_here_it_fades_in_again(self):
         """Unmapped on a workspace left behind, X kept none of its picture:
         shown at once, its border came before GTK redrew it (an empty frame)."""
-        proc = self.sb.popen(str(BIN / "xm-loading"))
-        self.addCleanup(proc.wait, 5)
-        self.addCleanup(proc.terminate)
-        time.sleep(0.5)
+        self.start_watcher()
         self.sb.stub("xm-netwatch", LOG_STUB + f'sleep 10 | exec python3 {TESTS}/xclient.py'
                      ' --class xm-netwatch --paint-delay 300 >/dev/null\n')
         self.sb.clear_calls()
@@ -812,14 +831,8 @@ class ToggledWindows(XmonadCase):
     def test_in_view_on_the_other_monitor_it_stays_visible(self):
         """Brought over from a workspace shown on another monitor: drawn
         already, it stayed mapped and was left at opacity 0, invisible."""
-        sb = Sandbox()
-        self.addCleanup(sb.cleanup)
-        x = Xvfb(sb, size=(2 * SCREEN[0], SCREEN[1]))
-        self.addCleanup(x.stop)
-        x._run("xrandr", "--setmonitor", "A", f"{SCREEN[0]}/500x{SCREEN[1]}/300+0+0", "screen")
-        x._run("xrandr", "--setmonitor", "B", f"{SCREEN[0]}/500x{SCREEN[1]}/300+{SCREEN[0]}+0", "none")
-        xm = Xmonad(x)
-        self.addCleanup(xm.stop)
+        x, _ = two_monitors(self)
+        sb = x.sandbox
         time.sleep(1)
         loading = sb.popen(str(BIN / "xm-loading"))
         self.addCleanup(loading.wait, 5)
@@ -944,17 +957,6 @@ class BarDots(XmonadCase):
 class FrostedPlaceholder(XmonadCase):
     """New windows stay frosted (marked for picom) until the program first
     draws into them: no empty bordered tile while it starts."""
-    def start_watcher(self):
-        """The real one, by path: what xmonad's own start-up runs is a
-        logging stub here, so each test decides whether a watcher runs."""
-        proc = self.sb.popen(str(BIN / "xm-loading"))
-        self.addCleanup(proc.wait, 5)
-        self.addCleanup(proc.terminate)
-        time.sleep(0.5)
-        return proc
-
-    def marks(self, w):
-        return self.x.prop(w.id, "_XM_LOADING"), self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY")
 
     def frost_time(self, **kw):
         """Seconds from starting the program until its frost goes (the
@@ -964,6 +966,17 @@ class FrostedPlaceholder(XmonadCase):
         self.assertIn(self.marks(w)[0], ("3",), "not frosted while it loads")
         wait_for(lambda: self.marks(w) == (None, None), 4, what="the frost to go")
         return time.monotonic() - start
+
+    def fade(self, w, secs):
+        """Every opacity it goes through till it has none, secs at most."""
+        seen, end = [], time.monotonic() + secs
+        while time.monotonic() < end:
+            v = self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY")
+            if v is None:
+                break
+            if not seen or seen[-1] != int(v):
+                seen.append(int(v))
+        return seen
 
     def test_a_fast_program_stays_frosted_the_minimum(self):
         """Terminator draws within 3 ms: ending the frost at the first paint
@@ -991,13 +1004,7 @@ class FrostedPlaceholder(XmonadCase):
         window: no jump from frosted to sharp."""
         self.start_watcher()
         w = self.window(cls="Slow", paint_delay=0)
-        seen, end = [], time.monotonic() + 2
-        while time.monotonic() < end:
-            v = self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY")
-            if v is None:
-                break
-            if not seen or seen[-1] != int(v):
-                seen.append(int(v))
+        seen = self.fade(w, 2)
         self.assertIsNone(self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY"), "never back to a normal window")
         full, none = 0.90 * 0xffffffff, 0.99 * 0xffffffff
         between = [v for v in seen if full + 1 < v <= none + 1]
@@ -1157,11 +1164,10 @@ class FrostedPlaceholder(XmonadCase):
         number = lambda v: int(v) / 0xffffffff if v and v.isdigit() else None
         opacity = lambda w: number(self.x.prop(w, "_NET_WM_WINDOW_OPACITY"))
         wait_for(lambda: self.marks(bar)[0] == "1", 1, 0.005, what="its mark")
-        pane = int(wait_for(self.panes, 1, 0.005, what="its pane")[0])
+        pane = int(wait_for(self.puffs, 1, 0.005, what="its pane")[0])
         place = lambda w: [self.x.info(w)[k] for k in ("x", "y", "width", "height")]
         self.assertEqual(place(pane), place(bar.id))
-        order = [int(i, 16) for i in re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", self.x._run(
-            "xwininfo", "-root", "-children").stdout)]   # top first
+        order = top_first(self.x)
         self.assertLess(order.index(bar.id), order.index(pane), "the pane over the bar: grey")
         seen, end = [], time.monotonic() + 3
         while time.monotonic() < end and (o := opacity(pane)) is not None:
@@ -1178,15 +1184,12 @@ class FrostedPlaceholder(XmonadCase):
         self.assertGreaterEqual(len(set(bars)), 6, f"the bar popped in: a black flash: {bars}")
         self.assertLess(max(bars), 0.895, "in the frost band: grey")
         wait_for(lambda: self.marks(bar) == (None, None), 0.5, what="a normal window")
-        self.assertEqual(self.panes(), [])
+        self.assertEqual(self.puffs(), [])
         bar.hide()   # xm-bar fullscreen
         wait_for(lambda: not bar.mapped(), what="hidden")
         bar.hide(show=True)   # xm-bar windowed
         wait_for(lambda: bar.mapped(), what="shown again")
         self.assertEqual(self.marks(bar), (None, None), "frosted coming back from fullscreen")
-
-    def panes(self):
-        return self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split()
 
     def test_the_tray_inside_the_bar_shows_too(self):
         """Its place is under the bar's pane: it gets none, or loses its own."""
@@ -1196,7 +1199,7 @@ class FrostedPlaceholder(XmonadCase):
                 docks = [Window(self.x, window_type="dock", cls="xmobar", size=size, paint_delay=0)
                          for size in (first, second)]
                 wait_for(lambda: all(self.marks(d) == (None, None) for d in docks), 3, what="both shown")
-                wait_for(lambda: not self.panes(), 1, what="no pane left")
+                wait_for(lambda: not self.puffs(), 1, what="no pane left")
                 for d in docks:
                     d.close()
                 time.sleep(0.5)
@@ -1207,13 +1210,13 @@ class FrostedPlaceholder(XmonadCase):
         bar = Window(self.x, window_type="dock", cls="xmobar", size="400x24", paint_delay=0)
         self.addCleanup(bar.close)
         wait_for(lambda: self.marks(bar)[0] == "1", 1, 0.005, what="its mark")
-        wait_for(lambda: self.marks(bar) == (None, None) and not self.panes(), 3, what="the bar open")
+        wait_for(lambda: self.marks(bar) == (None, None) and not self.puffs(), 3, what="the bar open")
         tray = Window(self.x, window_type="dock", cls="panel", size="64x24", paint_delay=0)
         self.addCleanup(tray.close)
         wait_for(lambda: self.marks(tray)[0] == "1", 1, 0.005, what="its mark")
         end = time.monotonic() + 3
         while self.marks(tray) != (None, None) and time.monotonic() < end:
-            self.assertEqual(self.panes(), [])
+            self.assertEqual(self.puffs(), [])
         self.assertEqual(self.marks(tray), (None, None), "never shown")
 
     def test_a_bar_hidden_while_it_opens_comes_back_visible(self):
@@ -1221,9 +1224,9 @@ class FrostedPlaceholder(XmonadCase):
         self.start_watcher()
         bar = Window(self.x, window_type="dock", cls="xmobar", size="400x24", paint_delay=0)
         self.addCleanup(bar.close)
-        wait_for(self.panes, 2, 0.005, what="its pane")
+        wait_for(self.puffs, 2, 0.005, what="its pane")
         bar.hide()
-        wait_for(lambda: self.marks(bar) == (None, None) and not self.panes(), 1, what="the pane and marks to go")
+        wait_for(lambda: self.marks(bar) == (None, None) and not self.puffs(), 1, what="the pane and marks to go")
         bar.hide(show=True)
         wait_for(bar.mapped, what="shown again")
         self.assertEqual(self.marks(bar), (None, None))
@@ -1253,18 +1256,12 @@ class FrostedPlaceholder(XmonadCase):
         """The help window and the net panel are see-through: no light frost,
         but no empty bordered frame either while GTK starts."""
         self.start_watcher()
-        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-drivers-panel"):
+        for _, _, cls in ToggledWindows.KEYS:
             with self.subTest(cls=cls):
                 start = time.monotonic()
                 w = self.window(cls=cls, paint_delay=800)
                 self.assertEqual(self.marks(w), ("2", "0"), "not hidden while it starts")
-                seen, end = [], time.monotonic() + 3
-                while time.monotonic() < end:
-                    v = self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY")
-                    if v is None:
-                        break
-                    if not seen or seen[-1] != int(v):
-                        seen.append(int(v))
+                seen = self.fade(w, 3)
                 took = time.monotonic() - start
                 self.assertEqual(self.marks(w), (None, None), "never a normal window")
                 self.assertGreaterEqual(took, 0.9, "shown before it drew")
@@ -1319,8 +1316,7 @@ class FrostedPlaceholder(XmonadCase):
                 w.close(hide_first=True)
                 end = time.monotonic() + 0.4
                 while time.monotonic() < end:
-                    self.assertEqual(self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout, "",
-                                     "the old one still puffs")
+                    self.assertEqual(self.puffs(), [], "the old one still puffs")
                 new.terminate()
                 new.wait(5)
 
@@ -1353,7 +1349,6 @@ class ClaudeOpens(XmonadCase):
     then it draws its shell, and every drawing reports the whole window. The
     frost took that for the program and was gone before the page came."""
     CLAUDE = "com.anthropic.Claude"
-    marks, start_watcher = FrostedPlaceholder.marks, FrostedPlaceholder.start_watcher
 
     def log(self):
         f = self.sb.home / ".local/state/xm-loading.log"
@@ -1401,7 +1396,6 @@ class FirstStarts(XmonadCase):
     slow, the Wi-Fi just up. Of 141 starts in Claude's own log, 30 took over
     10 s to load the page (the slowest 71), and the frost went at 10."""
     CLAUDE = "com.anthropic.Claude"
-    marks, start_watcher = FrostedPlaceholder.marks, FrostedPlaceholder.start_watcher
 
     def setUp(self):
         super().setUp()
@@ -1459,7 +1453,6 @@ class FirstStarts(XmonadCase):
 class RealClaude(XmonadCase):
     """The real one, a profile of its own, its connection only a socket here:
     what it draws without its page is up to its version."""
-    marks, start_watcher = FrostedPlaceholder.marks, FrostedPlaceholder.start_watcher
 
     def claude(self, port):
         self.start_watcher()
@@ -1497,13 +1490,7 @@ class ClosePuff(XmonadCase):
 
     def setUp(self):
         super().setUp()
-        proc = self.sb.popen(str(BIN / "xm-loading"))
-        self.addCleanup(proc.wait, 5)
-        self.addCleanup(proc.terminate)
-        time.sleep(0.5)
-
-    def puffs(self):
-        return self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split()
+        self.start_watcher()
 
     def opened_dock(self, **kw):
         """A bar or tray open for good: its opening pane is a puff too."""
@@ -1590,7 +1577,7 @@ class ClosePuff(XmonadCase):
     def test_the_help_window_and_net_panel_do_not_puff(self):
         """They fade themselves out (their toggle part): a dark window, a
         frame of sharp desktop, then a puff was a blink."""
-        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-drivers-panel"):
+        for _, _, cls in ToggledWindows.KEYS:
             with self.subTest(cls=cls):
                 w = self.window(cls=cls)
                 self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))
@@ -1690,8 +1677,7 @@ class LateMarks(unittest.TestCase):
     def set(self, wid, name, value):
         self.x._run("xprop", "-id", str(wid), "-f", name, "32c", "-set", name, value)
 
-    def puffs(self):
-        return self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split()
+    puffs = XmonadCase.puffs
 
     def unmap_then_mark(self, name, value):
         """True if a puff showed within 0.4 s."""
@@ -1802,14 +1788,7 @@ class MonitorGoesAway(unittest.TestCase):
     """The second monitor unplugged: what was on it can still be reached."""
 
     def test_its_windows_stay_on_their_workspace(self):
-        sb = Sandbox()
-        self.addCleanup(sb.cleanup)
-        x = Xvfb(sb, size=(2 * SCREEN[0], SCREEN[1]))
-        self.addCleanup(x.stop)
-        x._run("xrandr", "--setmonitor", "A", f"{SCREEN[0]}/500x{SCREEN[1]}/300+0+0", "screen")
-        x._run("xrandr", "--setmonitor", "B", f"{SCREEN[0]}/500x{SCREEN[1]}/300+{SCREEN[0]}+0", "none")
-        xm = Xmonad(x)
-        self.addCleanup(xm.stop)
+        x, xm = two_monitors(self)
         x.key("alt+e")
         wait_for(lambda: x.current_ws() == 1, what="the second monitor")
         w = Window(x, cls="Far")

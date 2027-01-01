@@ -35,6 +35,13 @@ class Scripts(unittest.TestCase):
                               capture_output=True, text=True).stdout
         self.assertEqual(out, "", "shellcheck warnings")
 
+    def test_a_file_that_cannot_be_opened_is_silent(self):
+        """bash opens the files of a line from left to right: behind the other
+        one, 2>/dev/null came too late for "No such file"."""
+        for p in SHELL_SCRIPTS:
+            late = re.findall(r'(?m)^[^#\n]*\b(?:read|echo)\b[^|;&\n]*[^<>&\n][<>] ?"[^"\n]*" 2>/dev/null', p.read_text())
+            self.assertEqual(late, [], p.name)
+
     def test_python_scripts_compile(self):
         for p in PY_SCRIPTS + sorted((REPO / "tests").glob("*.py")):
             with self.subTest(script=p.name):
@@ -79,10 +86,9 @@ class Scripts(unittest.TestCase):
     def test_a_licence_and_no_settings_of_yours_in_git(self):
         self.assertIn("BSD 3-Clause License", text("LICENSE"))
         self.assertIn("/config/settings\n", text(".gitignore"))
-        for name in ("LAYOUTS", "LAYOUT_VARIANTS", "XKB_OPTIONS", "LOCATION", "THEME", "PROGRAMS", "BACKUP", "BACKUP_SKIP", "EXTRAS"):
+        for name in ("LAYOUTS", "LAYOUT_VARIANTS", "XKB_OPTIONS", "LOCATION", "THEME", "PROGRAMS", "EXTRAS"):
             self.assertRegex(text("config/settings.example"), rf"(?m)^{name}=")
         self.assertRegex(text("config/settings.example"), r"(?m)^EXTRAS=\(\)$", "a plain install adds a risky part")
-        self.assertRegex(text("config/settings.example"), r"(?m)^BACKUP=\(\n(  #.*\n)*\)$", "a plain install backs something up")
 
     def test_install_sh_installs_what_the_tests_need(self):
         for pkg in ("xvfb", "shellcheck", "python3-pyflakes"):
@@ -185,13 +191,15 @@ def install_packages():
     return {w for line in block.splitlines() for w in line.split("#")[0].split()}
 
 
-def help_window_layout():
-    """xm-keys-hold's functions that turn the sheet into rows of keycaps and
-    columns (the part between its markers; the rest needs held keys and GTK)."""
-    src = (BIN / "xm-keys-hold").read_text()
-    part = src[src.index("# --- sheet -> rows"):src.index("\nCSS = b")]
+def script_part(script, start, end):
+    src = text(f"xmonad/bin/{script}")
+    return src[src.index(start):src.index(end)]
+
+
+def functions(script, start, end, imports=""):
+    """What the part of a script between two markers defines, {name: it}."""
     ns = {}
-    exec(compile(part, "xm-keys-hold", "exec"), ns)
+    exec(compile(imports + script_part(script, start, end), script, "exec"), ns)
     return ns
 
 
@@ -199,7 +207,8 @@ class KeyBindings(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.final, cls.named, cls.count = key_dump()
-        cls.hw = help_window_layout()
+        # the sheet into rows of keycaps and columns; the rest needs held keys and GTK
+        cls.hw = functions("xm-keys-hold", "# --- sheet -> rows", "\nCSS = b")
         cls.sections = cls.hw["sections"](cheat_sheet())
 
     def rows(self):
@@ -252,6 +261,7 @@ class KeyBindings(unittest.TestCase):
         heights = [sum(len(rows) + 2 for _, rows in col) for col in cols]
         tallest_section = max(len(rows) + 2 for _, rows in self.sections)
         self.assertLessEqual(max(heights) - min(heights), tallest_section, heights)
+        self.assertEqual(self.hw["columns"]([]), [[]], "an empty sheet: it went round for ever")
 
     def test_xmonad_grabs_only_the_keys_in_xmonad_hs(self):
         """Not xmonad's built-in defaults: Alt+H kept shrinking after its
@@ -529,20 +539,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def netwatch_feed_part():
-    """xm-netwatch's part that turns the root half's lines into rows (no GTK)."""
-    src = (BIN / "xm-netwatch").read_text()
-    part = src[src.index("# --- feed -> rows"):src.index("# --- end of feed")]
-    ns = {}
-    exec(compile("import collections, ipaddress, json, os, re, time\n" + part, "xm-netwatch", "exec"), ns)
-    return ns
-
-
-def toggle_part(script):
-    src = (BIN / script).read_text()
-    return src[src.index("# --- toggle:"):src.index("# --- end of toggle")]
-
-
 # What the root half streams, as the real tools print it (pid 1 is always
 # there: its name comes from /proc, so the name ss gives is not used)
 FEED = [
@@ -582,7 +578,9 @@ class NetPanel(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.ns = netwatch_feed_part()
+        # the root half's lines into rows (no GTK)
+        cls.ns = functions("xm-netwatch", "# --- feed -> rows", "# --- end of feed",
+                           "import collections, ipaddress, json, os, re, time\n")
         cls.net = cls.ns["Net"](clock=lambda: 1000.0)
         for line in FEED:
             cls.net.feed(line)
@@ -636,6 +634,7 @@ class NetPanel(unittest.TestCase):
         self.assertIn("round % 15 == 0", feed, "no full snapshot every 30 s")
 
     def test_toggle_code_is_the_same_in_every_window(self):
+        toggle_part = lambda script: script_part(script, "# --- toggle:", "# --- end of toggle")
         for other in ("xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-drivers-panel"):
             self.assertEqual(toggle_part("xm-keys-hold"), toggle_part(other), other)
 

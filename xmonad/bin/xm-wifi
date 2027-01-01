@@ -8,7 +8,6 @@
 set -euo pipefail
 
 colour='#56d4dd'
-off='<fn=1><fc=#555555>'$'\U000F092E''</fc></fn>'     # wifi off
 
 glyph() { # signal 0..100
   if (($1 >= 75)); then printf '\U000F0928'
@@ -35,14 +34,12 @@ unescape() { local s=${1//\\:/:}; printf '%s' "${s//\\\\/\\}"; }
 render() {
   # one nmcli call when connected (the usual case); the radio is asked
   # only when there is no network
-  local line='' l rest signal ssid
+  local line='' l rest signal ssid icon
   while IFS= read -r l; do [[ $l == yes:* ]] && { line=$l; break; }; done \
     < <(nmcli -t -f ACTIVE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null)
-  if [[ -z $line && $(nmcli radio wifi 2>/dev/null) != enabled ]]; then
-    echo "$off$(slot '')"; return
-  fi
   if [[ -z $line ]]; then
-    echo "<fn=1><fc=#555555>$(glyph 0)</fc></fn>$(slot '')"; return
+    if [[ $(nmcli radio wifi 2>/dev/null) == enabled ]]; then icon=$(glyph 0); else icon=$'\U000F092E'; fi
+    echo "<fn=1><fc=#555555>$icon</fc></fn>$(slot '')"; return
   fi
   rest=${line#yes:}
   signal=${rest%%:*}
@@ -107,7 +104,7 @@ case ${1:-bar} in
     esac
     ssid=${ssid_of[$choice]:-}
     [[ -n $ssid ]] || exit 0
-    xm-notify network $'\U000F0928  Connecting…' "$(printf '%s' "$ssid")"
+    xm-notify network $'\U000F0928  Connecting…' "$ssid"
     # -e no: names as they are ("Cafe\: guests" was never found among the saved ones)
     if nmcli -e no -g NAME connection show | grep -Fxq -- "$ssid"; then
       nmcli connection up id "$ssid" >/dev/null ||

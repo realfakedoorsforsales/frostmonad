@@ -170,26 +170,16 @@ class Root:
         self.x.XChangeProperty(self.dpy, self.win, atom, 20, 32, 0,   # XA_PIXMAP, replace
                                ctypes.cast(ctypes.byref(val), ctypes.c_void_p), 1)
 
-    def show(self, img, final=False):
-        data = img.tobytes("raw", "BGRX")
-        self.show_at(ctypes.cast(ctypes.c_char_p(data), ctypes.c_void_p).value, final)
-
-    def show_at(self, data, final=False):
-        """data: the address of the pixels, 32 bits each, little-endian
+    def show_at(self, data):
+        """A frame. data: the address of the pixels, 32 bits each, little-endian
         0x00RRGGBB (Pillow's BGRX). X has copied them when this returns.
-        Frames take turns in two pixmaps kept for the whole fade; a final
-        image gets one of its own, the wallpaper that stays."""
-        x, (w, h) = self.x, self.size
-        if final:
-            pm = x.XCreatePixmap(self.dpy, self.win, w, h, 24)
-        else:
-            free = [f for f in self.frames if f != self.pixmap]
-            if not free:
-                free = [x.XCreatePixmap(self.dpy, self.win, w, h, 24)]
-                self.frames += free
-            pm = free[0]
-        self._put(data, pm)
-        self.show_pixmap(pm)
+        Frames take turns in two pixmaps kept for the whole fade."""
+        free = [f for f in self.frames if f != self.pixmap]
+        if not free:
+            free = [self.x.XCreatePixmap(self.dpy, self.win, *self.size, 24)]
+            self.frames += free
+        self._put(data, free[0])
+        self.show_pixmap(free[0])
 
     def _put(self, data, pm):
         x, (w, h) = self.x, self.size
@@ -198,8 +188,8 @@ class Root:
         x.XFree(ximg)   # the struct only: data belongs to Python
 
     def prepare_at(self, data):
-        """A final image in a pixmap of its own, sent to X but not shown:
-        show_pixmap puts it up at once."""
+        """A final image, the wallpaper that stays, in a pixmap of its own, sent
+        to X but not shown: show_pixmap puts it up at once."""
         pm = self.x.XCreatePixmap(self.dpy, self.win, *self.size, 24)
         self._put(data, pm)
         self.x.XFlush(self.dpy)

@@ -17,9 +17,9 @@ from pathlib import Path
 from PIL import ImageGrab
 
 from test_xmonad import XmonadCase
-from xmtest import BIN, wait_for
+from xmtest import REPO, wait_for
 
-CONF = (Path(__file__).resolve().parent.parent / "config/picom/picom.conf").read_text()
+CONF = (REPO / "config/picom/picom.conf").read_text()
 ANIMATIONS = re.search(r"(?ms)^animations = \(\{.*?^\}\);", CONF)
 RULES = re.search(r"(?ms)^rules = \(.*?^\);", CONF)
 MAGENTA = (255, 0, 255)
@@ -29,6 +29,11 @@ def near(pixel, colour):
     """The colour, also when drawn at the layout zoom's frost opacity (0.90
     and up): xrender here has no frost.glsl, so it is a little see-through."""
     return all(abs(p - c) <= 30 for p, c in zip(pixel[:3], colour))
+
+
+def edge(im, colour):
+    """How far into the grab the colour starts (None: nowhere)."""
+    return next((x for x in range(im.width) if near(im.getpixel((x, 0)), colour)), None)
 
 
 class Settings(unittest.TestCase):
@@ -55,7 +60,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(zoom(rule.group(0)), zoom(ANIMATIONS.group(0)), "not the same zoom")
         # frosted while it redraws: from frost.glsl's full frost to none,
         # then a normal window; not its old picture (stretched out of shape)
-        shader = (Path(__file__).resolve().parent.parent / "config/picom/frost.glsl").read_text()
+        shader = (REPO / "config/picom/frost.glsl").read_text()
         full, none = re.search(r"FULL = ([\d.]+), NONE = ([\d.]+);", shader).groups()
         frost = re.findall(r"(?m)^\s*opacity = \{.*start = ([\d.]+); end = ([\d.]+); \};", rule.group(0))
         self.assertEqual(frost, [(full, none)])
@@ -101,19 +106,17 @@ class ZoomThroughPicom(ThroughPicom):
         ~30 frames a second here, so the 0.15 s zoom shows in 2-4 of them
         (the edge e.g. 32, 12, 3 px in); counting only 5-30 px in missed
         them about half the time."""
-        def edge(im):
-            return next((x for x in range(im.width) if near(im.getpixel((x, 0)), colour)), None)
-        return sum(edge(im) not in (None, 0) for im in seen)
+        return sum(edge(im, colour) not in (None, 0) for im in seen)
 
     def test_coming_back_zooms_and_a_new_window_does_not(self):
         w = self.window(cls="big", colour="ff00ff")
         i = w.info()
         y = i["y"] + i["height"] // 2
-        edge = (i["x"] + i["border"], y, i["x"] + i["border"] + 40, y + 1)   # inside the border
+        box = (i["x"] + i["border"], y, i["x"] + i["border"] + 40, y + 1)   # inside the border
         self.x.key("ctrl+alt+Right")
         wait_for(lambda: self.x.current_ws() == 1)
         time.sleep(0.3)
-        seen = self.frames(lambda: self.x.key("ctrl+alt+Left"), edge)
+        seen = self.frames(lambda: self.x.key("ctrl+alt+Left"), box)
         # one grab every 40 ms or sooner: 3+ inside the 0.15 s zoom, so the
         # new window below can't zoom unseen (20+ failed beside the other
         # timing checks, GrowIntoFullscreen grabbing whole lines meanwhile)
@@ -124,7 +127,7 @@ class ZoomThroughPicom(ThroughPicom):
         self.x.key("ctrl+alt+Right")
         wait_for(lambda: self.x.current_ws() == 1)
         time.sleep(0.3)
-        seen = self.frames(lambda: self.window(cls="new", colour="00ff00"), edge, 0.5)
+        seen = self.frames(lambda: self.window(cls="new", colour="00ff00"), box, 0.5)
         self.assertEqual(self.grown(seen, (0, 255, 0)), 0, "a new window zoomed")
         self.assertEqual(seen[-1].getpixel((5, 0)), (0, 255, 0))
 
@@ -150,13 +153,10 @@ class ZoomThroughPicom(ThroughPicom):
         self.assertEqual((main.info()["x"], main.info()["y"]), (i["x"], i["y"]))
 
 
-class JumpZoom(ZoomThroughPicom):
+class JumpZoom(ThroughPicom):
     """Going to a window from a pop-up (its program asks for the focus) or
     with Alt+A: it grows from 85%, on another workspace and in view alike."""
     real = ("xm-popjump",)
-    # only this class's tests, not the ones it inherits
-    test_coming_back_zooms_and_a_new_window_does_not = None
-    test_changing_and_resetting_the_layout_zoom = None
 
     def strip(self, w):
         i = w.info()
@@ -167,7 +167,7 @@ class JumpZoom(ZoomThroughPicom):
         """How far in from its edge the window was drawn at most, in pixels."""
         seen = self.frames(act, self.strip(w), 0.6)
         self.assertGreaterEqual(len(seen), 10, "screen grabs too slow to see the zoom")
-        edges = [next((x for x in range(im.width) if near(im.getpixel((x, 0)), MAGENTA)), None) for im in seen]
+        edges = [edge(im, MAGENTA) for im in seen]
         self.assertEqual(edges[-1], 0, "never reached full size")
         self.assertEqual(self.x.window_id_prop("_NET_ACTIVE_WINDOW"), w.id, "not gone to")
         wait_for(lambda: self.x.prop(w.id, "_XM_JUMP") is None and
@@ -231,10 +231,7 @@ class JumpZoom(ZoomThroughPicom):
 
     def test_a_window_still_opening_keeps_its_frost(self):
         """Its opacity is the frost: gone to at once, unmarked."""
-        loading = self.sb.popen(str(BIN / "xm-loading"))
-        self.addCleanup(loading.wait, 5)
-        self.addCleanup(loading.terminate)
-        time.sleep(0.5)
+        self.start_watcher()
         w = self.window(cls="Slow", colour="ff00ff", paint_delay=5000)
         self.window(cls="Other", colour="00ff00")
         w.activate()

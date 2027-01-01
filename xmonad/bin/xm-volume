@@ -56,8 +56,7 @@ micbar() { # -> REPLY: always there (fixed width): grey while on, red crossed ou
 }
 
 notify() {
-  bar; publish _XM_VOL "$REPLY"   # bar read the volume: pct, muted
-  glyph "$pct" "$muted"
+  bar; publish _XM_VOL "$REPLY"   # bar read the volume: pct, muted, icon
   if ((muted)); then
     xm-notify -v "$pct" volume "$icon  Muted"
   else

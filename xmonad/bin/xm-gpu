@@ -23,7 +23,7 @@ if [[ -r $icons/nvidia.xpm ]]; then nv_label="<icon=$icons/nvidia.xpm/>"; else n
 # card sleeps: values are read with bash's own `read` (each $(<file) or
 # readlink was a fork, ~110 ms a run in all).
 sys=${XM_SYS:-/sys}   # tests point it at a fake tree
-rd() { REPLY=; read -r REPLY <"$1" 2>/dev/null; return 0; }
+rd() { REPLY=; read -r REPLY 2>/dev/null <"$1"; return 0; }
 
 # the AMD and NVIDIA display devices (PCI class 0x03....)
 amd_dev="" nv_dev="" amd="" nv=""

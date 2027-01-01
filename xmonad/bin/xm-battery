@@ -49,8 +49,8 @@ state=$(field state)
 pct=$(field percentage); pct=${pct%\%}; pct=${pct%%.*}
 rate=$(field energy-rate)
 health=$(field capacity); health=${health%\%}; health=${health%%.*}   # "86.96%" or "100%"
-remaining=$(field 'time to empty'); [[ -n $remaining ]] && remaining="$remaining until empty"
-[[ -z $remaining ]] && remaining=$(field 'time to full') && [[ -n $remaining ]] && remaining="$remaining until full"
+remaining=$(field 'time to empty'); remaining=${remaining:+$remaining until empty}
+[[ -n $remaining ]] || { remaining=$(field 'time to full'); remaining=${remaining:+$remaining until full}; }
 
 case $state in
   charging)           what='Charging' ;;
@@ -61,7 +61,7 @@ case $state in
 esac
 
 body="$what"
-[[ -n ${remaining:-} ]] && body+=$'\n'"$remaining"
+[[ -n $remaining ]] && body+=$'\n'"$remaining"
 [[ -n $rate && $rate != '0 W' ]] && body+=$'\n'"Power draw: $rate"
 [[ -n $health ]] && body+=$'\n'"Health: $health% of original capacity"
 

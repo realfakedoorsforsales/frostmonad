@@ -60,7 +60,7 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   - Never over a browser's private window: no logo, no hold, nothing in the log.
   - Experimental, off, keep it: every program at once (SIGN_ALL in xm-loading).
 - No confirmation dialogs (the power key acts at once).
-- What the lid shouldn't cut short (a backup) runs in xm-hold.
+- What the lid shouldn't cut short (a long test) runs in xm-hold.
 - Windows open on the current workspace: no per-program workspace rules, and
   programs' own requests to move (_NET_WM_DESKTOP) are ignored.
 - Bar fields keep a fixed width (nothing jumps when the net speed changes).

@@ -2,8 +2,6 @@
 import configparser
 import fcntl
 import hashlib
-import importlib.machinery
-import importlib.util
 import os
 import pty
 import re
@@ -20,7 +18,8 @@ from pathlib import Path
 
 from PIL import ImageGrab
 
-from xmtest import BIN, BRIGHTNESS_SYSFS, LOG_STUB, REPO, Sandbox, Window, XkbState, Xvfb, cheat_sheet, wait_for
+from xmtest import (BIN, BRIGHTNESS_SYSFS, LOG_STUB, REPO, Sandbox, Window, XkbState, Xvfb, cheat_sheet, load_script,
+                    wait_for)
 
 IP_ONLINE = LOG_STUB + 'echo "1.1.1.1 via 192.168.1.1 dev wlp3s0 src 192.168.1.23 uid 1000 \\    cache"\n'
 IP_OFFLINE = LOG_STUB + 'echo "RTNETLINK answers: Network is unreachable" >&2; exit 2\n'
@@ -32,6 +31,25 @@ class ScriptCase(unittest.TestCase):
     def setUp(self):
         self.sb = Sandbox(real=self.real)
         self.addCleanup(self.sb.cleanup)
+
+    def xvfb(self):
+        x = Xvfb(self.sb)
+        self.addCleanup(x.stop)
+        return x
+
+    def background(self, *cmd, **kw):
+        """A program that runs on: told to quit after the test, if it still does."""
+        p = self.sb.popen(*cmd, **kw)
+        self.addCleanup(p.wait, 5)
+        self.addCleanup(p.terminate)
+        return p
+
+
+def folder(test):
+    """A throwaway folder, gone with the test."""
+    d = Path(tempfile.mkdtemp(prefix="xm-test-"))
+    test.addCleanup(shutil.rmtree, d)
+    return d
 
 
 class Ip(ScriptCase):
@@ -105,12 +123,6 @@ class PicomComesBack(ScriptCase):
         calls = self.sb.calls()
         return r.returncode, sum(c.startswith("picom ") for c in calls), [c for c in calls if c.startswith("xm-notify")]
 
-    def background(self, *cmd):
-        p = self.sb.popen(*cmd)
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        return p
-
     def test_a_crash_brings_it_back_and_says_so(self):
         for crash in ("ABRT", "SEGV"):
             with self.subTest(crash=crash):
@@ -174,8 +186,7 @@ class Build(unittest.TestCase):
     """xmonad/build, run at every login and by xmonad --recompile."""
 
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp(prefix="xm-test-build-"))
-        self.addCleanup(shutil.rmtree, self.d)
+        self.d = folder(self)
         shutil.copy2(REPO / "xmonad/build", self.d)
         (self.d / "xmonad.hs").write_text("main :: IO ()\nmain = pure ()\n")
         self.binary = self.d / "xmonad-x86_64-linux"
@@ -222,8 +233,7 @@ class TestRunner(unittest.TestCase):
     "OK, 0 tests" and the pre-push hook let the push through)."""
 
     def run_with(self, broken):
-        d = Path(tempfile.mkdtemp(prefix="xm-test-run-"))
-        self.addCleanup(shutil.rmtree, d)
+        d = folder(self)
         shutil.copy2(REPO / "tests/run", d)
         (d / "test_a_good.py").write_text("import unittest\nclass A(unittest.TestCase):\n"
                                           "    def test_ok(self):\n        pass\n")
@@ -249,8 +259,7 @@ class TestRunner(unittest.TestCase):
 
     def test_a_second_run_waits_for_the_first(self):
         """Two at once slowed each other until tests that watch the clock failed."""
-        d = Path(tempfile.mkdtemp(prefix="xm-test-run-"))
-        self.addCleanup(shutil.rmtree, d)
+        d = folder(self)
         shutil.copy2(REPO / "tests/run", d)
         (d / "test_a.py").write_text(
             "import time, unittest\nclass A(unittest.TestCase):\n    def test_it(self):\n"
@@ -302,8 +311,7 @@ class LiveRunner(unittest.TestCase):
     so again once they are (CLAUDE.md)."""
 
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp(prefix="xm-test-live-"))
-        self.addCleanup(shutil.rmtree, self.d)
+        self.d = folder(self)
         (self.d / "tests").mkdir()
         (self.d / "xmonad/bin").mkdir(parents=True)
         (self.d / "path").mkdir()
@@ -396,8 +404,7 @@ class PrePush(unittest.TestCase):
     """hooks/pre-push, in a throwaway repo whose tests/run only logs."""
 
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp(prefix="xm-test-push-"))
-        self.addCleanup(shutil.rmtree, self.d)
+        self.d = folder(self)
         self.log = self.d / "cache/log"   # what ran: the commit, the arguments
         self.git("init", "-q")
         self.result(0)
@@ -504,8 +511,7 @@ class Bar(ScriptCase):
 
     def setUp(self):
         super().setUp()
-        self.x = Xvfb(self.sb)
-        self.addCleanup(self.x.stop)
+        self.x = self.xvfb()
         self.bar, self.tray = Window(self.x, cls="xmobar"), Window(self.x, cls="panel")
         for w in (self.bar, self.tray):
             self.addCleanup(w.close)
@@ -680,7 +686,7 @@ class Popups(ScriptCase):
         self.sb.clear_calls()
         r = self.sb.run(*cmd)
         self.assertEqual(r.returncode, 0, r.stderr)
-        notes = [c for c in self.sb.calls() if c.startswith("xm-notify")]
+        notes = self.sb.calls("xm-notify")
         self.assertEqual(len(notes), 1, f"{cmd}: {notes}")
         for k in env:
             self.sb.env.pop(k)
@@ -840,23 +846,17 @@ class NightLight(ScriptCase):
 class NightLightPanel(ScriptCase):
     """The panel (Alt+Ctrl+Z), the real one, with xm-nightlight a stub."""
     real = ("xm-nightlight-panel",)
-    CLS = "^xm-nightlight-panel$"
 
     def setUp(self):
         super().setUp()
-        self.x = Xvfb(self.sb)
-        self.addCleanup(self.x.stop)
+        self.x = self.xvfb()
         self.profile = self.sb.home / ".local/state/xm-nightlight.profile"
         self.profile.parent.mkdir(parents=True)
 
-    def windows(self):
-        return self.x._run("xdotool", "search", "--onlyvisible", "--classname", self.CLS).stdout.split()
-
     def open(self):
         self.sb.clear_calls()
-        proc = self.sb.popen("xm-nightlight-panel", start_new_session=True)
-        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait()))
-        self.w = wait_for(self.windows, 10, what="the panel")[0]
+        proc = self.background("xm-nightlight-panel", start_new_session=True)
+        self.w = wait_for(lambda: self.x.windows("xm-nightlight-panel"), 10, what="the panel")[0]
         time.sleep(0.3)
         self.x._run("xdotool", "windowfocus", "--sync", self.w)
         return proc
@@ -1015,7 +1015,7 @@ class KeepAwake(ScriptCase):
             self.sb.clear_calls()
             self.sb.run("xm-dim", "awake", check=True)
             self.assertEqual(flag.exists(), there)
-            (note,) = [c for c in self.sb.calls() if c.startswith("xm-notify")]
+            (note,) = self.sb.calls("xm-notify")
             self.assertIn(f"Keep awake {word}", note)
 
 
@@ -1048,7 +1048,7 @@ class XSessionRc(ScriptCase):
 
     def test_on_demand_leaves_the_outputs_alone(self):
         self.login(providers="Provider 0: id: 0x54 name:AMD Radeon Graphics @ pci:0000:04:00.0")
-        self.assertEqual([c for c in self.sb.calls() if c.startswith("xrandr")], ["xrandr --listproviders"])
+        self.assertEqual(self.sb.calls("xrandr"), ["xrandr --listproviders"])
 
     def test_video_goes_to_the_amd_card_whatever_its_number(self):
         env = self.login()
@@ -1071,12 +1071,9 @@ class MonitorPlugged(ScriptCase):
     real = ("xm-xwatch",)
 
     def test_x_reports_a_change(self):
-        x = Xvfb(self.sb)
-        self.addCleanup(x.stop)
+        x = self.xvfb()
         runs = lambda: self.sb.calls().count("xm-display plugged")
-        proc = self.sb.popen("xm-xwatch")
-        self.addCleanup(proc.wait, 5)
-        self.addCleanup(proc.terminate)
+        proc = self.background("xm-xwatch")
         wait_for(lambda: runs() == 1, what="the look at the start")
         time.sleep(0.5)
         self.assertEqual(runs(), 1)
@@ -1114,8 +1111,7 @@ class BarProperties(ScriptCase):
 
     def setUp(self):
         super().setUp()
-        self.x = Xvfb(self.sb)
-        self.addCleanup(self.x.stop)
+        self.x = self.xvfb()
         for name, stub in (("wpctl", WPCTL), ("dunstctl", DUNSTCTL), ("powerprofilesctl", POWERPROFILESCTL)):
             self.sb.stub(name, stub)
 
@@ -1195,9 +1191,6 @@ class WifiAndBluetoothCache(ScriptCase):
         self.sb.stub("nmcli", NMCLI)
         self.sb.stub("bluetoothctl", BLUETOOTHCTL)
 
-    def asked(self, prog):
-        return [c for c in self.sb.calls() if c.startswith(prog)]
-
     def test_bar_uses_the_cache_until_a_refresh(self):
         for script, prog, env, before, after in (
                 ("xm-wifi", "nmcli", {"XM_WIFI": "yes:80:Home"}, "Home", "Work"),
@@ -1208,7 +1201,7 @@ class WifiAndBluetoothCache(ScriptCase):
                 self.sb.env.update({"XM_WIFI": "yes:80:Work", "XM_BT_BATT": "40"})
                 self.sb.clear_calls()
                 self.assertIn(before, self.sb.run(script, "bar").stdout)
-                self.assertEqual(self.asked(prog), [])
+                self.assertEqual(self.sb.calls(prog), [])
                 self.sb.run(script, "refresh")            # what xm-events runs on a change
                 self.assertIn(after, self.sb.run(script, "bar").stdout)
 
@@ -1300,9 +1293,6 @@ esac
 """
 
 
-# brightnessctl that keeps a level (percent, raw = 2 x percent) and is slow to set
-
-
 class DimToggle(ScriptCase):
     """Alt+Z: fades down and back up, on a fake backlight; a second press
     during the fade (double press, held key) is ignored instead of losing the
@@ -1315,7 +1305,6 @@ class DimToggle(ScriptCase):
         light.mkdir(parents=True)
         self.level = light / "brightness"
         self.level.write_text("80000\n")
-        self.sb.env["XM_SYS"] = str(self.sb.root / "sys")
         self.sb.stub("brightnessctl", BRIGHTNESS_SYSFS.replace("FILE", str(self.level)))
 
     def fade(self, act, seconds=1.0):
@@ -1335,7 +1324,7 @@ class DimToggle(ScriptCase):
         self.assertEqual(levels, sorted(levels, reverse=start > end), "not one way")
         self.assertGreaterEqual(len(levels), 9, f"jumps: {levels}")   # 18 steps when idle
         self.assertLess(seen[-1][0] - seen[1][0], 0.6, "slow")
-        self.assertNotIn("set", " ".join(c for c in self.sb.calls() if c.startswith("brightnessctl")),
+        self.assertNotIn("set", " ".join(self.sb.calls("brightnessctl")),
                          "a program started per step")
 
     def test_fades_smoothly_both_ways(self):
@@ -1365,7 +1354,7 @@ class DimToggle(ScriptCase):
         self.assertEqual(self.level.read_text().strip(), "10000")
         self.sb.run("xm-dim", "toggle", check=True)
         self.assertEqual(self.level.read_text().strip(), "80000")
-        notes = [c for c in self.sb.calls() if c.startswith("xm-notify dim")]
+        notes = self.sb.calls("xm-notify dim")
         self.assertEqual(len(notes), 2, notes)
 
     def test_second_press_during_the_fade_is_ignored(self):
@@ -1389,7 +1378,7 @@ class Media(ScriptCase):
 
     def popup(self, *args):
         self.assertEqual(self.sb.run("xm-media", *args).returncode, 0)
-        return [c for c in self.sb.calls() if c.startswith("xm-notify media")]
+        return self.sb.calls("xm-notify media")
 
     def test_playing_shows_the_track_as_the_title_unescaped(self):
         # dunst escapes the title line itself: escaped here too, "&" showed as "&amp;"
@@ -1428,8 +1417,7 @@ class ToggleWhileLoading(ScriptCase):
     real = ("xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-theme", "xm-drivers-panel")
 
     def test_the_loading_window_survives(self):
-        x = Xvfb(self.sb)
-        self.addCleanup(x.stop)
+        x = self.xvfb()
         sheet = self.sb.root / "keys.txt"
         sheet.write_text(">> Help\nAlt+/                   These shortcuts\n")
         for cmd, cls in ((["xm-keys-hold", "--key", sheet], "xm-keys"), (["xm-netwatch", "--key"], "xm-netwatch"),
@@ -1437,15 +1425,13 @@ class ToggleWhileLoading(ScriptCase):
                          (["xm-theme-panel", "--key"], "xm-theme-panel"),
                          (["xm-drivers-panel", "--key"], "xm-drivers-panel")):
             with self.subTest(cls=cls):
-                first = self.sb.popen(*cmd, start_new_session=True)
-                self.addCleanup(lambda p=first: (p.poll() is None and p.kill(), p.wait()))
+                first = self.background(*cmd, start_new_session=True)
                 lock = self.sb.run_dir / f"{cls}.lock"   # its own by then, and still importing GTK
                 wait_for(lambda: lock.exists() and lock.read_text(), 10, 0.01, what=f"{cls} to start")
                 self.sb.run(*cmd, timeout=10)
                 time.sleep(0.3)
                 self.assertIsNone(first.poll(), f"{cls} killed by the second start")
-                wait_for(lambda: x._run("xdotool", "search", "--onlyvisible", "--classname",
-                                        f"^{cls}$").stdout.split(), 10, what=f"{cls} shown")
+                wait_for(lambda: x.windows(cls), 10, what=f"{cls} shown")
                 first.kill()
                 first.wait(5)
                 time.sleep(0.3)
@@ -1458,17 +1444,14 @@ class CapsLockPopup(ScriptCase):
 
     def setUp(self):
         super().setUp()
-        self.x = Xvfb(self.sb)
-        self.addCleanup(self.x.stop)
+        self.x = self.xvfb()
 
     def popups(self):
-        return [c for c in self.sb.calls() if c.startswith("xm-notify capslock")]
+        return self.sb.calls("xm-notify capslock")
 
     def test_on_and_off(self):
         self.sb.run("xdotool", "key", "Caps_Lock")   # on before it starts
-        watch = self.sb.popen("xm-xwatch")
-        self.addCleanup(watch.wait, 5)
-        self.addCleanup(watch.terminate)
+        self.background("xm-xwatch")
         time.sleep(0.6)
         self.assertEqual(self.popups(), [], "a pop-up for the state it found")
         self.sb.run("xdotool", "key", "Caps_Lock")
@@ -1489,8 +1472,7 @@ class ClipboardRestore(ScriptCase):
 
     def setUp(self):
         super().setUp()
-        self.x = Xvfb(self.sb)
-        self.addCleanup(self.x.stop)
+        self.x = self.xvfb()
 
     def owner(self):
         """A program holding the clipboard; closing its stdin quits it."""
@@ -1507,9 +1489,7 @@ class ClipboardRestore(ScriptCase):
 
     def test_put_back_when_its_program_quits(self):
         first = self.owner()
-        watch = self.sb.popen("xm-xwatch")
-        self.addCleanup(watch.wait, 5)
-        self.addCleanup(watch.terminate)
+        self.background("xm-xwatch")
         time.sleep(0.5)
         second = self.owner()   # copied again elsewhere: the first one isn't left
         first.stdin.close()
@@ -1526,22 +1506,12 @@ class ClipboardRestore(ScriptCase):
         mod.write_text((BIN / "xm-xwatch").read_text()
                        .replace("RESTORE_PAUSE = 3.0", "RESTORE_PAUSE = 0.05")
                        .replace("RESTORE_TRIES = 10", "RESTORE_TRIES = 3"))
-        watch = self.sb.popen("python3", mod)
-        self.addCleanup(watch.wait, 5)
-        self.addCleanup(watch.terminate)
+        self.background("python3", mod)
         wait_for(lambda: len(self.restores()) == 3, 2, what="three tries")
         time.sleep(0.4)
         self.assertEqual(len(self.restores()), 3, "kept trying")
         self.owner().stdin.close()   # copied and gone again: worth trying again
         wait_for(lambda: len(self.restores()) > 3, 2, what="a try after the next loss")
-
-
-def load_gestures():
-    loader = importlib.machinery.SourceFileLoader("xm_gestures", str(BIN / "xm-gestures"))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
 
 
 class SwipeDecision(unittest.TestCase):
@@ -1550,7 +1520,7 @@ class SwipeDecision(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.g = load_gestures()
+        cls.g = load_script("xm-gestures")
 
     def test_fingers_left_next_right_previous(self):
         self.assertEqual(self.g.decide(3, -150, 10, False), "ctrl+alt+Right")
@@ -1588,8 +1558,7 @@ class Gestures(ScriptCase):
 
     def setUp(self):
         super().setUp()
-        self.x = Xvfb(self.sb)
-        self.addCleanup(self.x.stop)
+        self.x = self.xvfb()
 
     def start(self, **env):
         proc = subprocess.Popen(["xm-gestures"], env={**self.sb.env, **env}, stderr=subprocess.DEVNULL)
@@ -1597,7 +1566,7 @@ class Gestures(ScriptCase):
         return proc
 
     def popups(self):
-        return [c for c in self.sb.calls() if c.startswith("xm-notify")]
+        return self.sb.calls("xm-notify")
 
     def test_holds_the_swipes(self):
         first = self.start()
@@ -1669,12 +1638,8 @@ class KeyboardLayoutStack(unittest.TestCase):
     your own keyboard to confirm."""
 
     def setUp(self):
-        loader = importlib.machinery.SourceFileLoader("xm_kbd", str(BIN / "xm-kbd"))
-        self.kbd = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_kbd", loader))
-        with unittest.mock.patch.object(sys, "dont_write_bytecode", True):   # no __pycache__ in xmonad/bin
-            loader.exec_module(self.kbd)
-        d = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
+        self.kbd = load_script("xm-kbd")
+        d = folder(self)
         self.kbd.STACK, self.kbd.LOCK, self.kbd.PID = (str(d / n) for n in ("stack", "lock", "pid"))
         self.kbd.layout_count = lambda: 3
         self.kbd.POLL = 0
@@ -1724,12 +1689,10 @@ class NumLock(ScriptCase):
     real = ("xm-kbd",)
 
     def num_lock(self):
-        x = subprocess.run(["/usr/bin/xset", "q"], env=self.sb.env, capture_output=True, text=True).stdout
-        return re.search(r"Num Lock:\s+(\w+)", x).group(1)
+        return re.search(r"Num Lock:\s+(\w+)", self.sb.run("/usr/bin/xset", "q").stdout).group(1)
 
     def test_turns_num_lock_on_and_never_off(self):
-        x = Xvfb(self.sb)
-        self.addCleanup(x.stop)
+        self.xvfb()
         self.assertEqual(self.num_lock(), "off")
         for _ in range(2):
             r = self.sb.run("xm-kbd", "numlock")
@@ -1740,8 +1703,7 @@ class NumLock(ScriptCase):
         """How the lock screen starts. Applying the layouts again (setxkbmap),
         as it did, keeps the one in use: locked in ru, no password worked."""
         self.sb.unstub("setxkbmap")
-        x = Xvfb(self.sb)
-        self.addCleanup(x.stop)
+        x = self.xvfb()
         self.sb.run("setxkbmap", "-layout", "gb,by,ru", check=True)
         self.sb.run("xm-kbd", "numlock", check=True)
         xkb = XkbState(x.display)
@@ -1808,8 +1770,7 @@ class SmallScreen(ScriptCase):
                 x = Xvfb(self.sb, size)
                 p = self.sb.popen("xm-keys-hold", sheet)
                 try:
-                    wid = wait_for(lambda: x._run("xdotool", "search", "--onlyvisible", "--class", "xm-keys").stdout.split(),
-                                   10, what="the help window")[0]
+                    wid = wait_for(lambda: x.windows("xm-keys"), 10, what="the help window")[0]
                     i = x.info(int(wid))
                     self.assertLessEqual(i["width"], size[0])
                     self.assertLessEqual(i["height"], size[1])
@@ -1957,13 +1918,10 @@ class InstallScript(InstallBase):
     def test_a_failed_build_stops_it(self):
         """It said "Done": the next login would have been a black screen."""
         self.sb.stub("xmonad", LOG_STUB + "exit 1\n")
-        r = self.sb.run("bash", self.repo / "install.sh", "--no-apt", timeout=60)
+        r = self.script("--no-apt")
         self.assertEqual(r.returncode, 1)
         self.assertIn("did not build", r.stderr)
         self.assertNotIn("Done.", r.stdout)
-
-    def check(self):
-        return self.sb.run("bash", self.repo / "install.sh", "--check", timeout=60)
 
     def test_check_names_what_differs_and_changes_nothing(self):
         self.install()
@@ -1972,7 +1930,7 @@ class InstallScript(InstallBase):
         changed.write_text("edited in place\n")
         self.sb.env["XM_TEST_RUNNING"] = "xm-events dunst"
         self.sb.clear_calls()
-        r = self.check()
+        r = self.script("--check")
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn(f"missing: {gone}\n", r.stdout)
         self.assertIn(f"differs: {self.sb.home}/.config/dunst\n", r.stdout)
@@ -1989,10 +1947,10 @@ class InstallScript(InstallBase):
         self.assertEqual(len(started), 5)
         self.install()
         for p in started:
-            self.assertIn(f"not running: {p}\n", self.check().stdout)
+            self.assertIn(f"not running: {p}\n", self.script("--check").stdout)
 
     def test_an_unknown_option_installs_nothing(self):
-        r = self.sb.run("bash", self.repo / "install.sh", "--chek")
+        r = self.script("--chek")
         self.assertEqual(r.returncode, 2)
         self.assertFalse((self.sb.home / ".local/bin").exists())
 
@@ -2017,12 +1975,12 @@ class InstallScript(InstallBase):
         rc.write_text("alias l=ls\n")
         self.install()
         self.assertRegex(rc.read_text(), r'\Aalias l=ls\n\n\. "\$HOME/\.config/bash/history\.bash"[^\n]*\n\Z')
-        self.assertNotIn(".bashrc doesn't load", self.check().stdout)
+        self.assertNotIn(".bashrc doesn't load", self.script("--check").stdout)
         once = rc.read_text()
         self.install()
         self.assertEqual(rc.read_text(), once)
         rc.write_text("alias l=ls\n")
-        self.assertIn("~/.bashrc doesn't load", self.check().stdout)
+        self.assertIn("~/.bashrc doesn't load", self.script("--check").stdout)
 
     def test_old_bash_history_is_copied_once(self):
         old, new = self.sb.home / ".bash_history", self.sb.home / ".local/state/bash/history"
@@ -2052,6 +2010,12 @@ class InstallFont(InstallBase):
 class InstallSettings(InstallBase):
     """What is yours, from config/settings, in the installed files."""
 
+    def assertCompiles(self, hs):
+        """The real compiler reads what install.sh wrote."""
+        if os.access("/usr/bin/ghc", os.X_OK):
+            r = subprocess.run(["/usr/bin/ghc", "-fno-code", "-v0", str(hs)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_the_first_run_makes_it_from_the_example(self):
         """Layouts from the system, the place from its time zone."""
         (self.repo / "config/settings").unlink()
@@ -2074,16 +2038,13 @@ class InstallSettings(InstallBase):
         self.assertIn("lat=51.5\nlon=0.0\n", self.installed(".config/gammastep/config.ini"))
 
     def test_programs_of_your_own_build(self):
-        """The real compiler reads what it wrote."""
         self.settings(PROGRAMS='("w | Web (fast) | x-www-browser --new-window" "1 | Notes | sh")')
         out = self.install()
         self.assertIn("Super+W (Web (fast)): x-www-browser isn't installed" if not shutil.which("x-www-browser")
                       else "Done.", out)
         hs = self.sb.home / ".config/xmonad/xmonad.hs"
         self.assertIn('("M4-1", run "Notes"', hs.read_text())
-        if os.access("/usr/bin/ghc", os.X_OK):
-            r = subprocess.run(["/usr/bin/ghc", "-fno-code", "-v0", str(hs)], capture_output=True, text=True, timeout=120)
-            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertCompiles(hs)
 
     def test_a_program_that_is_missing_is_named(self):
         self.settings(PROGRAMS='("w | Browser | no-such-browser")')
@@ -2109,35 +2070,13 @@ class InstallSettings(InstallBase):
             self.assertIn(f'\n  spawnOnce (afterWelcome ++ "sleep 2; {cmd}")\n', src)
         self.assertLess(src.index('spawn "xm-tray"'), src.index("my-tray"))
         self.assertIn('("M4-t", run "Telegram"', src)
-        if os.access("/usr/bin/ghc", os.X_OK):
-            r = subprocess.run(["/usr/bin/ghc", "-fno-code", "-v0", str(hs)], capture_output=True, text=True, timeout=120)
-            self.assertEqual(r.returncode, 0, r.stderr)
-
-    def test_what_is_backed_up(self):
-        home = self.sb.home
-        lines = lambda name: [line for line in self.installed(f".config/xm-backup/{name}").splitlines() if line[0] != "#"]
-        hs = home / ".config/xmonad/xmonad.hs"
-        plain = '\n  spawnOnce "udiskie --automount --notify --no-tray"\n'
-        told = plain.replace('"\n', " --event-hook 'xm-backup plugged {event} {id_uuid}'\"\n")
-        self.install()      # settings from before there was BACKUP: none
-        self.assertEqual(lines("folders"), [])
-        self.assertIn(f"{home}/.cache", lines("skip"))
-        self.assertIn(plain, hs.read_text())
-        self.settings(BACKUP="(~/dev '/mnt/my photos')", BACKUP_SKIP="(~/dev/big '*.iso')")
-        self.install()
-        self.assertEqual(lines("folders"), [f"{home}/dev", "/mnt/my photos"])
-        self.assertEqual(lines("skip"), [f"{home}/dev/big", "*.iso"])
-        self.assertIn(told, hs.read_text())
-        self.settings(BACKUP="()")
-        self.install()
-        self.assertEqual(lines("folders"), [])
-        self.assertIn(plain, hs.read_text(), "off again, and it is still told of drives")
+        self.assertCompiles(hs)
 
     def test_a_mistake_installs_nothing(self):
         for wrong in ({"LAYOUTS": "'us de'"}, {"LOCATION": "Warsaw"}, {"EXTRAS": "(amd64)"},
                       {"PROGRAMS": "()"}, {"PROGRAMS": '("s | Shop | sh")'}, {"PROGRAMS": '("w | Browser")'},
                       {"PROGRAMS": '("w | A | sh" "w | B | sh")'}, {"XKB_OPTIONS": "'a/b'"},
-                      {"BACKUP": "(Documents)"}, {"BACKUP_SKIP": '("")'}, {"STARTUP": '("")'}, {"STARTUP": "('a\\b')"}):
+                      {"STARTUP": '("")'}, {"STARTUP": "('a\\b')"}):
             with self.subTest(wrong=wrong):
                 self.settings(**wrong)
                 r = self.script("--no-apt")
@@ -2548,7 +2487,7 @@ class ChangeTheme(InstallBase):
         self.assertIn("\nTHEME=blue\n", (self.repo / "config/settings").read_text())
         self.assertIn("#375c8a", self.installed(".config/dunst/dunstrc"))
         self.assertTrue(os.access(self.sb.home / ".local/bin/xm-keys-hold", os.X_OK))
-        check = self.sb.run("bash", self.repo / "install.sh", "--check", timeout=60).stdout
+        check = self.script("--check").stdout
         self.assertNotIn("differs", check, "not what install.sh makes of the same theme")
 
     def test_any_theme_can_follow_any_other(self):
@@ -2595,8 +2534,7 @@ class ThemePanel(ScriptCase):
 
     def setUp(self):
         super().setUp()
-        self.x = Xvfb(self.sb)
-        self.addCleanup(self.x.stop)
+        self.x = self.xvfb()
         self.sb.stub("xm-theme")   # what it starts; it reads the real one beside itself
         self.hs = self.sb.home / ".config/xmonad/xmonad.hs"
         self.hs.parent.mkdir(parents=True)
@@ -2605,10 +2543,8 @@ class ThemePanel(ScriptCase):
     def after(self, *keys):
         """What it ran, once these keys were pressed and it has closed."""
         self.sb.clear_calls()
-        proc = self.sb.popen("xm-theme-panel", start_new_session=True)
-        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait()))
-        w = wait_for(lambda: self.x._run("xdotool", "search", "--onlyvisible", "--classname",
-                                         "^xm-theme-panel$").stdout.split(), 10, what="the panel")[0]
+        proc = self.background("xm-theme-panel", start_new_session=True)
+        w = wait_for(lambda: self.x.windows("xm-theme-panel"), 10, what="the panel")[0]
         time.sleep(0.3)
         self.x._run("xdotool", "windowfocus", "--sync", w)
         for k in keys:
