@@ -13,10 +13,13 @@ pgrep -x trayer >/dev/null && exit 0
 # at login: once the welcome screen is gone, as the bar (afterWelcome in xmonad.hs)
 flock -s -w 20 "${XDG_RUNTIME_DIR:-/tmp}/xm-splash.lock" true
 pgrep -x trayer >/dev/null && exit 0   # another start waited too
-exec trayer --edge bottom --align right --widthtype request --height 24 \
+exec trayer --edge bottom --align right --widthtype request --height 20 \
   --padding 6 --iconspacing 4 --SetDockType true --SetPartialStrut true \
   --expand true --monitor primary --transparent true --alpha 38 --tint 0x000000 \
-  --margin 6 --distance 6 --distancefrom top   # 6 px in and up, like the bar
+  --margin 6 --distance 8 --distancefrom top   # 6 px in, like the bar
+# 20 high, in the middle of the bar's 24 (8 up = the bar's 6 + 2): only the height
+# sets the icons' size. They get 2 px less than it, and GTK's (Claude's is one)
+# are 16 px up to a height of 22, 24 px above: cut off, and taller than the rest.
 # --alpha: 0 solid tint, 255 clear. 38 lets as much wallpaper through as the
 # bar's alpha = 217 (85% black), so the two still look like one strip.
 # Icons (Claude, CopyQ, Flameshot) paint their own black square: trayer can't

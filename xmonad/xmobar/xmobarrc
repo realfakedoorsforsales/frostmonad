@@ -26,7 +26,7 @@ Config
                          -- Not lighter: tray icons draw their own black square
   , fgColor      = "#ffffff"
   -- floating: height 24, 6 px from the left, right and bottom edges (like the
-  -- window gaps); the tray uses the same margins (xm-tray)
+  -- window gaps); the tray, 20 high, sits in the middle of it (xm-tray)
   , position     = BottomHM 24 6 6 0 6
   , overrideRedirect = False   -- a normal dock, so xmonad keeps windows off it
   , lowerOnStart = True

@@ -379,11 +379,13 @@ class ChosenSettings(unittest.TestCase):
         self.assertEqual(alpha, 217)   # 85% black: hides the icons' own black squares
         self.assertIn('bgColor      = "#000000"', bar)
         self.assertIn("--tint 0x000000", tray)
-        # same height and 6 px margins: one floating strip
+        # the bar floats 6 px from the edges, the tray in the middle of its height:
+        # one strip. Lower than the bar, so that its icons are no taller than ~16 px
         h, left, right, _, bottom = map(int, re.search(r"BottomHM (\d+) (\d+) (\d+) (\d+) (\d+)", bar).groups())
         self.assertEqual((h, left, right, bottom), (24, 6, 6, 6))
-        self.assertIn("--height 24", tray)
-        self.assertIn("--margin 6 --distance 6", tray)
+        height, margin, up = (int(re.search(rf"--{o} (\d+)", tray).group(1)) for o in ("height", "margin", "distance"))
+        self.assertEqual((height, margin), (20, right))
+        self.assertEqual(up - bottom, (h - height) / 2, "the tray isn't in the middle of the bar")
 
     def test_bar_fields_that_wait_for_changes(self):
         """Volume, mic, do not disturb and the power profile come from root
