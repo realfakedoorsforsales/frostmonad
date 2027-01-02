@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.27.2 — 2027-01-02
+
+- The icons in the tray are smaller and all about the same height, 14 to 18 px: some filled the bar (22 px) and
+  stood out over the rest. The tray is 20 px high instead of 24, in the middle of the bar. An icon with wide margins
+  in its own file looks small now.
+
 ## 1.27.1 — 2027-01-02
 
 - Fixed: with the computer busy just as a window opened, its frost could stay 2 s instead of 0.3, with the logo over
