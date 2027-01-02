@@ -213,6 +213,7 @@ SHAPE_INPUT, SHAPE_SET = 2, 0
 CW_SIBLING, CW_STACK_MODE, ABOVE = 1 << 5, 1 << 6, 0
 TRUE_COLOR, CW_BACK_PIXEL, CW_BORDER_PIXEL, CW_OVERRIDE_REDIRECT, CW_COLORMAP = 4, 1 << 1, 1 << 3, 1 << 9, 1 << 13
 SUBSTRUCTURE_NOTIFY, PROPERTY_CHANGE = 1 << 19, 1 << 22
+EXPOSE, EXPOSURE_MASK = 12, 1 << 15
 XA_CARDINAL = 6
 DAMAGE_REPORT_RAW_RECTANGLES = 0   # every drawing: only kept until the first paint
 
@@ -231,6 +232,11 @@ class XConfigureEvent(ctypes.Structure):
     _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("event", L), ("window", L),
                 ("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I),
                 ("above", L), ("override_redirect", I)]
+
+
+class XExposeEvent(ctypes.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("window", L),
+                ("x", I), ("y", I), ("width", I), ("height", I), ("count", I)]
 
 
 class XPropertyEvent(ctypes.Structure):
@@ -289,7 +295,7 @@ class XDamageNotifyEvent(ctypes.Structure):
 class XEvent(ctypes.Union):
     _fields_ = [("type", I), ("xany", XAnyEvent), ("xcreatewindow", XCreateWindowEvent),
                 ("xconfigure", XConfigureEvent), ("xdamage", XDamageNotifyEvent),
-                ("xproperty", XPropertyEvent), ("pad", ctypes.c_long * 24)]
+                ("xproperty", XPropertyEvent), ("xexpose", XExposeEvent), ("pad", ctypes.c_long * 24)]
 
 
 x11 = ctypes.CDLL("libX11.so.6")
@@ -316,6 +322,7 @@ for lib, name, res, args in [
     (x11, "XConnectionNumber", I, [P]),
     (x11, "XPending", I, [P]),
     (x11, "XNextEvent", I, [P, ctypes.POINTER(XEvent)]),
+    (x11, "XSendEvent", I, [P, L, I, ctypes.c_long, ctypes.POINTER(XEvent)]),
     (x11, "XFlush", I, [P]),
     (x11, "XSync", I, [P, I]),
     (x11, "XSetErrorHandler", P, [P]),
@@ -716,6 +723,17 @@ class Watcher:
         if withdrawn or (self.state(w) == WM_STATE_ICONIC and self.glass(w)):
             self.damage_of[w] = xdamage.XDamageCreate(self.dpy, w, DAMAGE_REPORT_RAW_RECTANGLES)
 
+    def draw_again(self, w):
+        """On a busy computer this hears of a window only once it is shown, and
+        X doesn't tell what was drawn before: the frost stayed till the cap. So
+        its program is asked to draw again, as X asks when a window over it
+        goes. One that hasn't drawn yet still draws when it is ready."""
+        a = XWindowAttributes()
+        if x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) and a.map_state == IS_VIEWABLE:
+            ev = XEvent(xexpose=XExposeEvent(type=EXPOSE, window=w, width=a.width, height=a.height))
+            x11.XSendEvent(self.dpy, w, 0, EXPOSURE_MASK, ctypes.byref(ev))
+            log(f"late {w:#x}: asked to draw again")
+
     def see_through(self, x, y, width, height, hint, colour=0):
         """A see-through window of ours, clear or of a premultiplied colour; not shown yet."""
         at = XSetWindowAttributes(colormap=self.colormap, background_pixel=colour, border_pixel=0, override_redirect=1)
@@ -1062,6 +1080,7 @@ class Watcher:
                 # from its creation: a paint right after it is shown is queued
                 # behind the MapNotify, so it isn't missed
                 self.damage_of[c.window] = xdamage.XDamageCreate(self.dpy, c.window, DAMAGE_REPORT_RAW_RECTANGLES)
+                self.draw_again(c.window)
         elif t == CONFIGURE_NOTIFY:
             c = ev.xconfigure
             if c.window in self.managed:

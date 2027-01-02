@@ -999,6 +999,34 @@ class FrostedPlaceholder(XmonadCase):
         self.assertGreaterEqual(took, 1.4, "unfrosted while it was still drawing")
         self.assertLess(took, 2.2, "not when it stopped drawing: only at the 2 s cap")
 
+    def seen_late(self, **kw):
+        """Seconds the frost stays from when a busy computer lets xm-loading
+        hear of a window, shown 0.2 s before."""
+        watcher = self.start_watcher()
+        watcher.send_signal(signal.SIGSTOP)
+        try:
+            w = self.window(cls="Late", **kw)
+            time.sleep(0.2)
+        finally:
+            start = time.monotonic()
+            watcher.send_signal(signal.SIGCONT)
+        self.assertEqual(self.marks(w)[0], "3", "not frosted")
+        wait_for(lambda: self.marks(w) == (None, None), 4, what="the frost to go")
+        return time.monotonic() - start
+
+    def test_drawn_before_the_watcher_heard_of_it(self):
+        """X reports only what is drawn from then on: the frost stayed till the
+        2 s cap (test_sign's dialog got a logo, one run in hundreds)."""
+        took = self.seen_late(paint_delay=0)
+        self.assertGreaterEqual(took, 0.5, "less than the minimum and the fade: a blink of frost")
+        self.assertLess(took, 1.2, "its drawing wasn't seen: only at the cap")
+
+    def test_heard_of_late_and_not_drawn_yet(self):
+        """Nor taken for drawn: a busy computer is also when programs are slow."""
+        took = self.seen_late(paint_delay=1000)
+        self.assertGreaterEqual(took, 1.0, "unfrosted before the program drew")
+        self.assertLess(took, 1.9, "not after the drawing: only at the 2 s cap")
+
     def test_the_frost_fades_away(self):
         """From full frost (0.90) towards none (0.99) in steps, then a normal
         window: no jump from frosted to sharp."""

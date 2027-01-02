@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.27.1 — 2027-01-02
+
+- Fixed: with the computer busy just as a window opened, its frost could stay 2 s instead of 0.3, with the logo over
+  it, though the program had long drawn itself. `xm-loading` heard of the window too late to see that; now it asks
+  the program to draw again.
+
 ## 1.27.0 — 2027-01-01
 
 - The optional backup onto a USB drive is gone again: `xm-backup`, and `BACKUP` and `BACKUP_SKIP` in
